@@ -616,6 +616,9 @@ npm run build
 npm_config_cache=/tmp/npm-cache npm pack --dry-run
 ```
 
+When a PR bumps the package version, prefix its title with the new semantic version
+in backticks, followed by a colon and space: `` `0.0.0`: PR title ``.
+
 ## Architecture Notes
 
 - Plugin, not fork: uses OpenClaw plugin SDK, channel gateway, tools, HTTP routes, CLI, and bundled skills.
