@@ -2,7 +2,7 @@
 
 ## 0.2.28 (unreleased)
 
-- Report a hosted Companion delivery whose native run ended because the model provider refused or could not serve it as `{ state: "failed", code }` from the delivery state, with `code` one of `model_quota_exceeded`, `model_auth_failed` or `model_unavailable`. The code is kept with the settled job, including its archived terminal receipt, so it survives a restart. The reply behavior is unchanged, and run failures that cannot be classified keep their existing outcome.
+- Report a hosted Companion delivery whose native run ended because the model provider refused or could not serve it as `{ state: "failed", code }` from the delivery state, with `code` one of `model_quota_exceeded`, `model_auth_failed` or `model_unavailable`. The code is kept with the settled job, including its archived terminal receipt, so it survives a restart. Plain email, text and iMessage turns report the same way. When the provider refused the turn, the correspondent receives one short apology instead of the provider's error text. Run failures that cannot be classified keep their existing outcome and reply.
 
 ## 0.2.27 (unreleased)
 

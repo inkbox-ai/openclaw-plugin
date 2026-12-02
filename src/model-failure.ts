@@ -1,5 +1,8 @@
 export type ModelFailureCode = "model_quota_exceeded" | "model_auth_failed" | "model_unavailable";
 
+/** What a correspondent receives instead of the provider's refusal text. */
+export const MODEL_FAILURE_REPLY = "Sorry, I hit an error while working on that and had to stop. Try sending it again.";
+
 export const MODEL_FAILURE_CODES: readonly ModelFailureCode[] = ["model_quota_exceeded", "model_auth_failed", "model_unavailable"];
 
 const QUOTA = /insufficient[_ ]quota|usage[_ ]?limit[_ ]?exceeded|quota[_ ]exceeded|exceeded your current quota|credit balance is too low|insufficient[_ ](?:balance|credits?|funds)|run out of credits|billing[_ ](?:error|details)|spending limit|payment[_ ]required/i;

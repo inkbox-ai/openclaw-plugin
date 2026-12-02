@@ -20,7 +20,7 @@ import { ensureNativeApprovalContext, nativeApprovalScope, resolveNativeApproval
 import { verifyNativeIMessageTarget } from "../imessage-threading.js";
 import { mentionsAgent, isLocalControl, sameAuthor, controlText, whatsappCommandText, isCompanionControl } from "./reply-policy.js";
 import { createInkboxTextReplyCapture, trackNativeRunOutcome } from "../reply-capture.js";
-import type { ModelFailureCode } from "../model-failure.js";
+import { classifyModelFailure, MODEL_FAILURE_REPLY, type ModelFailureCode } from "../model-failure.js";
 import { beginSilentSendCapture } from "../silent-send-capture.js";
 import { isInkboxSilentReply, transformInkboxReplyPayload, withInkboxGroupSilenceDefault } from "../silent-reply.js";
 import { canonicalInkboxSessionOverride } from "../session-key.js";
@@ -2730,9 +2730,16 @@ async function dispatchInboundTurn(
           ],
         }
       : undefined);
+  let refusalReplied = false;
   const delivery = opts.deliveryOverride ?? {
     deliver: async (payload: unknown, info?: { kind?: string }) => {
-      const text = payloadText(payload);
+      let text = payloadText(payload);
+      // A provider refusal reaches the correspondent once, as an apology, never as the provider's error text.
+      if ((payload as { isError?: unknown } | undefined)?.isError === true && classifyModelFailure(text)) {
+        if (refusalReplied) return { visibleReplySent: false };
+        refusalReplied = true;
+        text = MODEL_FAILURE_REPLY;
+      }
       if (["email", "sms", "imessage"].includes(opts.turn.mode)) {
         const kind = ["tool", "block", "final"].includes(info?.kind ?? "")
           ? info!.kind : "unknown";

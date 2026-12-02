@@ -19,6 +19,7 @@ vi.mock("openclaw/plugin-sdk/inbound-envelope", () => ({
 
 import { createInkboxSessionBridge } from "../../src/inbound/session.js";
 import { isInkboxSilentReply } from "../../src/silent-reply.js";
+import { MODEL_FAILURE_REPLY } from "../../src/model-failure.js";
 import { recordInkboxReplyLifecycle } from "../../src/reply-capture.js";
 import { dispatchInbound } from "../../src/inbound/dispatch.js";
 import { wrapInboundHandlersWithBatching } from "../../src/inbound/batch.js";
@@ -998,6 +999,10 @@ describe("Companion model provider failures", () => {
     await dispatchInbound(received, s.bridge.handlers);
     expect(s.dispatchReply).toHaveBeenCalledTimes(1);
     expect(await s.bridge.deliveryState(received)).toEqual({ state: "failed", code: "model_quota_exceeded" });
+    const sent = [...s.identity.replyAllEmail.mock.calls, ...s.identity.sendEmail.mock.calls].map((call: any[]) => JSON.stringify(call));
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toContain(MODEL_FAILURE_REPLY);
+    expect(sent[0]).not.toContain("402");
   });
 
   it("keeps an unclassified native run failure on its existing outcome", async () => {
