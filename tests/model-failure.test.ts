@@ -26,6 +26,7 @@ describe("classifyModelFailure", () => {
     "Context overflow: prompt too large for the model. Try /reset (or /new) to start a fresh session, or use a larger-context model.",
     "Message ordering conflict - please try again. If this persists, use /new to start a fresh session.",
     "LLM request failed with an unknown error.",
+    "The billing webhook returned 400.",
   ])("leaves %j unclassified", (error) => {
     expect(classifyModelFailure(error)).toBeUndefined();
   });

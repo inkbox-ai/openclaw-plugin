@@ -20,6 +20,7 @@ import { ensureNativeApprovalContext, nativeApprovalScope, resolveNativeApproval
 import { verifyNativeIMessageTarget } from "../imessage-threading.js";
 import { mentionsAgent, isLocalControl, sameAuthor, controlText, whatsappCommandText, isCompanionControl } from "./reply-policy.js";
 import { createInkboxTextReplyCapture, trackNativeRunOutcome } from "../reply-capture.js";
+import type { ModelFailureCode } from "../model-failure.js";
 import { beginSilentSendCapture } from "../silent-send-capture.js";
 import { isInkboxSilentReply, transformInkboxReplyPayload, withInkboxGroupSilenceDefault } from "../silent-reply.js";
 import { canonicalInkboxSessionOverride } from "../session-key.js";
@@ -6395,6 +6396,20 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
         { status: "failed", error, deliveryId: data.delivery_id });
     },
   }) : undefined;
+  // Classified provider failures of plain (non-Companion) turns, by delivery event id.
+  const ordinaryFailures = new Map<string, ModelFailureCode>();
+  async function dispatchOrdinary(eventId: unknown, input: Parameters<typeof dispatchInboundTurn>[0]): Promise<void> {
+    const run = trackNativeRunOutcome();
+    try {
+      await dispatchInboundTurn({ ...input, replyOptionsOverride: { ...input.replyOptionsOverride, onAgentRunStart: run.onAgentRunStart } });
+    } finally { run.release(); }
+    const code = run.failureCode();
+    if (code && typeof eventId === "string" && eventId) {
+      ordinaryFailures.delete(eventId);
+      ordinaryFailures.set(eventId, code);
+      if (ordinaryFailures.size > 1000) ordinaryFailures.delete(ordinaryFailures.keys().next().value!);
+    }
+  }
   const handlers: InboundHandlers = {
     async onInboundEvent(event) {
       if (!inboundEvents) throw new Error("Inbound events require local delivery mode.");
@@ -6464,7 +6479,7 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
       if (await ordinaryContext(turn)) return;
       // A fresh inbound starts a fresh logical reply — reset its failed-send budget.
       clearOutboundFailures("email", undefined, turn.remoteAddress, turn.contactKey);
-      await dispatchInboundTurn({ ...opts, turn, activeCalls });
+      await dispatchOrdinary(event.id, { ...opts, turn, activeCalls });
     },
     async onText(event) {
       // The hard failure wakes the agent; text.delivery_unconfirmed is status
@@ -6496,7 +6511,7 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
       if (await ordinaryContext(turn)) return;
       // A fresh inbound starts a fresh logical reply — reset its failed-send budget.
       clearOutboundFailures("sms", turn.conversationId, turn.remoteAddress, turn.contactKey);
-      await dispatchInboundTurn({ ...opts, turn, activeCalls });
+      await dispatchOrdinary(event.id, { ...opts, turn, activeCalls });
     },
     async onWhatsApp(event) {
       const identity = await opts.runtime.getIdentity();
@@ -6582,7 +6597,7 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
           imessageTyping.start(turn.conversationId);
         }
         try {
-          await dispatchInboundTurn({ ...opts, turn, activeCalls, imessageTyping });
+          await dispatchOrdinary(event.id, { ...opts, turn, activeCalls, imessageTyping });
         } finally {
           imessageTyping.stop(turn.conversationId);
         }
@@ -6628,7 +6643,7 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
       // finally covers NO_REPLY turns and failures.
       imessageTyping.start(turn.conversationId);
       try {
-        await dispatchInboundTurn({ ...opts, turn, activeCalls, imessageTyping });
+        await dispatchOrdinary(event.id, { ...opts, turn, activeCalls, imessageTyping });
       } finally {
         imessageTyping.stop(turn.conversationId);
       }
@@ -6947,6 +6962,8 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
       if (event.event_type === "inbound.received") return inboundEvents?.state(inboundDeliveryKey(event.data)) ?? "absent";
       const companionState = await companion.eventState(event.id);
       if (companionState !== "absent") return companionState;
+      const ordinaryFailure = ordinaryFailures.get(event.id);
+      if (ordinaryFailure) return { state: "failed", code: ordinaryFailure };
       if (["a2a.task.created", "a2a.task.message"].includes(event.event_type)) {
         const data = event.data ?? {}, key = `${data.task_id}:${data.message_id ?? event.id}`;
         const entry = (await readA2ARegistry())[key];

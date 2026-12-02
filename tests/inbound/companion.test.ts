@@ -988,6 +988,18 @@ describe("Companion model provider failures", () => {
     expect(await s.makeBridge().deliveryState(received)).toEqual({ state: "failed", code });
   });
 
+  it("reports a classified failure of a plain (non-Companion) email turn", async () => {
+    const s = setup("mail");
+    failRun(s, "HTTP 402: Payment Required");
+    const received: any = event("ordinary", 1, "mail");
+    delete received.companion;
+    received.data.message.to_addresses = ["agent@example.com"];
+    received.data.message.cc_addresses = [];
+    await dispatchInbound(received, s.bridge.handlers);
+    expect(s.dispatchReply).toHaveBeenCalledTimes(1);
+    expect(await s.bridge.deliveryState(received)).toEqual({ state: "failed", code: "model_quota_exceeded" });
+  });
+
   it("keeps an unclassified native run failure on its existing outcome", async () => {
     const s = setup("imessage");
     failRun(s, "Context overflow: prompt too large for the model.");
