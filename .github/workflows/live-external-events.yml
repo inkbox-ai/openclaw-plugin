@@ -83,7 +83,6 @@ jobs:
           # --skip-health: onboard otherwise waits for a running gateway, and
           # ours starts in a later step.
           openclaw onboard --non-interactive \
-            --skip-bootstrap \
             --auth-choice openai-api-key \
             --openai-api-key "$OPENAI_API_KEY" \
             --secret-input-mode plaintext \
@@ -92,6 +91,9 @@ jobs:
           openclaw models set openai/gpt-5.6-sol
           # Inkbox completion/progress hooks require the native OpenClaw runner.
           openclaw config set 'agents.defaults.models["openai/gpt-5.6-sol"].agentRuntime.id' openclaw
+
+      - name: Seed OpenClaw starter workspace
+        run: bash "$GITHUB_WORKSPACE/tests/ci/seed_openclaw_workspace.sh"
 
       - name: Configure AUT identity + external events
         env:
