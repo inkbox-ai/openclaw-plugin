@@ -2530,6 +2530,8 @@ async function dispatchInboundTurn(
     onSessionKeyResolved?: (sessionKey: string) => void;
     shouldDeliverReply?: () => boolean;
     onCompletedSilently?: () => void;
+    // Whether the native run ended in a classified provider refusal.
+    runRefused?: () => boolean;
     replyCapture?: ReturnType<typeof createInkboxTextReplyCapture>;
     deliveryOverride?: {
       deliver: (payload: unknown, info?: { kind?: string }) => Promise<{
@@ -2735,7 +2737,9 @@ async function dispatchInboundTurn(
     deliver: async (payload: unknown, info?: { kind?: string }) => {
       let text = payloadText(payload);
       // A provider refusal reaches the correspondent once, as an apology, never as the provider's error text.
-      if ((payload as { isError?: unknown } | undefined)?.isError === true && classifyModelFailure(text)) {
+      // The host's reply to a thrown refusal is not marked as an error, so a refused run's final counts too.
+      const refusalFinal = (info?.kind ?? "final") === "final" && opts.runRefused?.() === true;
+      if (((payload as { isError?: unknown } | undefined)?.isError === true && classifyModelFailure(text)) || (refusalFinal && text.trim())) {
         if (refusalReplied) return { visibleReplySent: false };
         refusalReplied = true;
         text = MODEL_FAILURE_REPLY;
@@ -6299,7 +6303,9 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
       if (failureCode) await input.recordModelFailure?.(failureCode);
       // Older hosts can consume the final when completed blocks were emitted.
       // A proven final send must not resurrect earlier progress as a new reply.
-      return finals.length ? finals : blocks.filter((block) => !completedSilently || block.isError).map((block) => block.text);
+      const texts = finals.length ? finals : blocks.filter((block) => !completedSilently || block.isError).map((block) => block.text);
+      // A refused run's replies are the host's failure copy: the correspondent gets one apology instead.
+      return failureCode && texts.length ? [MODEL_FAILURE_REPLY] : texts;
     },
     async deliverMedia(input, filePath, text) {
       const source = companionTurn(input).nativeSource;
@@ -6403,19 +6409,26 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
         { status: "failed", error, deliveryId: data.delivery_id });
     },
   }) : undefined;
-  // Classified provider failures of plain (non-Companion) turns, by delivery event id.
-  const ordinaryFailures = new Map<string, ModelFailureCode>();
+  // Classified provider failures of plain (non-Companion) turns, by delivery event id; "uncertain"
+  // when the agent's own reply was submitted but is unconfirmed.
+  const ordinaryFailures = new Map<string, ModelFailureCode | "uncertain">();
   async function dispatchOrdinary(eventId: unknown, input: Parameters<typeof dispatchInboundTurn>[0]): Promise<void> {
     const run = trackNativeRunOutcome();
     try {
-      await dispatchInboundTurn({ ...input, replyOptionsOverride: { ...input.replyOptionsOverride, onAgentRunStart: run.onAgentRunStart } });
+      await dispatchInboundTurn({ ...input, runRefused: () => run.failureCode() !== undefined,
+        replyOptionsOverride: { ...input.replyOptionsOverride, onAgentRunStart: run.onAgentRunStart } });
     } finally { run.release(); }
-    const code = run.failureCode();
-    if (code && typeof eventId === "string" && eventId) {
-      ordinaryFailures.delete(eventId);
-      ordinaryFailures.set(eventId, code);
-      if (ordinaryFailures.size > 1000) ordinaryFailures.delete(ordinaryFailures.keys().next().value!);
+    let outcome: ModelFailureCode | "uncertain" | undefined = run.failureCode();
+    if (!outcome || typeof eventId !== "string" || !eventId) return;
+    // A turn whose reply was already accepted was answered; the refusal came after.
+    const source = input.turn.nativeSource;
+    if (source?.replyChannel) {
+      try { if (await terminalReceipt(input.runtime, source)) outcome = undefined; } catch { outcome = "uncertain"; }
     }
+    ordinaryFailures.delete(eventId);
+    if (!outcome) return;
+    ordinaryFailures.set(eventId, outcome);
+    if (ordinaryFailures.size > 1000) ordinaryFailures.delete(ordinaryFailures.keys().next().value!);
   }
   const handlers: InboundHandlers = {
     async onInboundEvent(event) {
@@ -6970,6 +6983,7 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
       const companionState = await companion.eventState(event.id);
       if (companionState !== "absent") return companionState;
       const ordinaryFailure = ordinaryFailures.get(event.id);
+      if (ordinaryFailure === "uncertain") return "uncertain";
       if (ordinaryFailure) return { state: "failed", code: ordinaryFailure };
       if (["a2a.task.created", "a2a.task.message"].includes(event.event_type)) {
         const data = event.data ?? {}, key = `${data.task_id}:${data.message_id ?? event.id}`;

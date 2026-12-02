@@ -5,6 +5,11 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vites
 
 const state = vi.hoisted(() => ({ dir: "" }));
 const nativeGateway = vi.hoisted(() => ({ resolve: vi.fn() }));
+const terminal = vi.hoisted(() => ({ receipt: undefined as undefined | (() => Promise<string | undefined>) }));
+vi.mock("../../src/terminal-reply.js", async (original) => {
+  const actual = await original<any>();
+  return { ...actual, terminalReceipt: (...args: any[]) => terminal.receipt ? terminal.receipt() : actual.terminalReceipt(...args) };
+});
 vi.mock("openclaw/plugin-sdk/approval-handler-runtime", async (original) => ({ ...await original<any>(), resolveApprovalOverGateway: nativeGateway.resolve }));
 vi.mock("../../src/state.js", async () => {
   const fs = await import("node:fs/promises");
@@ -963,12 +968,15 @@ it("retains a pending voice initializer without spending retries on repeated shu
 });
 
 describe("Companion model provider failures", () => {
-  function failRun(s: ReturnType<typeof setup>, error: string) {
+  afterEach(() => { terminal.receipt = undefined; });
+  // The host marks an embedded run error as an error payload; its reply to a thrown refusal is plain text.
+  function failRun(s: ReturnType<typeof setup>, error: string, reply: Record<string, unknown> = { text: error, isError: true }) {
     s.dispatchReply.mockImplementationOnce(async (input: any) => {
       input.replyOptions.onAgentRunStart?.("native-run");
       recordInkboxReplyLifecycle({ runId: "native-run", stream: "lifecycle", data: { phase: "start" } });
       recordInkboxReplyLifecycle({ runId: "native-run", stream: "lifecycle", data: { phase: "error", error } });
-      await input.delivery.deliver({ text: error, isError: true });
+      // Like the host, a failed send goes to the delivery's error callback.
+      try { await input.delivery.deliver(reply); } catch (error) { input.delivery.onError?.(error); }
       return { dispatched: true, admission: { kind: "dispatch" }, dispatchResult: { queuedFinal: false, counts: { tool: 0, block: 0, final: 1 }, beforeAgentRunBlocked: false } };
     });
   }
@@ -1003,6 +1011,61 @@ describe("Companion model provider failures", () => {
     expect(sent).toHaveLength(1);
     expect(sent[0]).toContain(MODEL_FAILURE_REPLY);
     expect(sent[0]).not.toContain("402");
+  });
+
+  const sentMessages = (s: ReturnType<typeof setup>) => [s.identity.replyAllEmail, s.identity.sendEmail, s.identity.sendText, s.identity.sendIMessage]
+    .flatMap((send: any) => send.mock.calls).map((call: any[]) => JSON.stringify(call));
+  const billing = "⚠️ API provider returned a billing error, your API key has run out of credits or has an insufficient balance.";
+
+  it.each(["imessage", "mail"])("sends a Companion %s correspondent one apology instead of the host's refusal copy", async (channel) => {
+    const s = setup(channel);
+    failRun(s, "HTTP 402: Payment Required", { text: billing });
+    const received = event("ordinary", 1, channel);
+    await dispatchInbound(received, s.bridge.handlers);
+    await settle(s.bridge);
+    expect(await s.bridge.deliveryState(received)).toEqual({ state: "failed", code: "model_quota_exceeded" });
+    const sent = sentMessages(s);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toContain(MODEL_FAILURE_REPLY);
+    expect(sent[0]).not.toContain("billing");
+  });
+
+  function plainMail() {
+    const received: any = event("ordinary", 1, "mail");
+    delete received.companion;
+    received.data.message.to_addresses = ["agent@example.com"];
+    received.data.message.cc_addresses = [];
+    return received;
+  }
+
+  it("sends a plain email correspondent one apology when the host's refusal reply is not marked as an error", async () => {
+    const s = setup("mail");
+    failRun(s, "HTTP 402: Payment Required", { text: billing });
+    const received = plainMail();
+    await dispatchInbound(received, s.bridge.handlers);
+    expect(await s.bridge.deliveryState(received)).toEqual({ state: "failed", code: "model_quota_exceeded" });
+    const sent = sentMessages(s);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toContain(MODEL_FAILURE_REPLY);
+    expect(sent[0]).not.toContain("billing");
+  });
+
+  it("keeps a plain turn answered when its reply was accepted before the refusal", async () => {
+    const s = setup("mail");
+    terminal.receipt = async () => "accepted-reply";
+    failRun(s, "HTTP 402: Payment Required");
+    const received = plainMail();
+    await dispatchInbound(received, s.bridge.handlers);
+    expect(await s.bridge.deliveryState(received)).toBe("absent");
+  });
+
+  it("leaves a plain turn uncertain when its reply was submitted but is unconfirmed", async () => {
+    const s = setup("mail");
+    terminal.receipt = async () => { throw new Error("The terminal reply is unconfirmed; automatic reply withheld."); };
+    failRun(s, "HTTP 402: Payment Required");
+    const received = plainMail();
+    await dispatchInbound(received, s.bridge.handlers);
+    expect(await s.bridge.deliveryState(received)).toBe("uncertain");
   });
 
   it("keeps an unclassified native run failure on its existing outcome", async () => {
