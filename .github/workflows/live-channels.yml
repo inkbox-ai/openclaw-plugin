@@ -85,6 +85,9 @@ jobs:
       - name: Install the matching OpenClaw host
         uses: ./.github/actions/install-openclaw-host
 
+      - name: Seed OpenClaw starter workspace
+        run: bash "$GITHUB_WORKSPACE/tests/ci/seed_openclaw_workspace.sh"
+
       - name: Onboard model provider (${{ matrix.mode }})
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
@@ -114,9 +117,6 @@ jobs:
               --skip-health \
               --accept-risk
           fi
-
-      - name: Seed OpenClaw starter workspace
-        run: bash "$GITHUB_WORKSPACE/tests/ci/seed_openclaw_workspace.sh"
 
       - name: Configure AUT identity + install plugin
         env:

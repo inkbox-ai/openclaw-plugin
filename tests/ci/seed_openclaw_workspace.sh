@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# Seed OpenClaw's starter workspace files (without BOOTSTRAP.md) before the first run.
-# OpenClaw creates BOOTSTRAP.md, and runs its first-run ritual, only for a brand-new
-# workspace; since 2026.11.13 onboarding leaves the starter files to that first run.
+# Seed OpenClaw's starter workspace files before onboarding, so the workspace is not brand new.
+# OpenClaw creates BOOTSTRAP.md, and runs its first-run ritual, only for a brand-new workspace.
 set -euo pipefail
 workspace="${OPENCLAW_WORKSPACE:-$HOME/.openclaw/workspace}"
 package="$(npm root -g)/openclaw"
