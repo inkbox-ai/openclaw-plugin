@@ -19,6 +19,7 @@ vi.mock("openclaw/plugin-sdk/inbound-envelope", () => ({
 
 import { createInkboxSessionBridge } from "../../src/inbound/session.js";
 import { isInkboxSilentReply } from "../../src/silent-reply.js";
+import { recordInkboxReplyLifecycle } from "../../src/reply-capture.js";
 import { dispatchInbound } from "../../src/inbound/dispatch.js";
 import { wrapInboundHandlersWithBatching } from "../../src/inbound/batch.js";
 import { COMPANION_MAX_BYTES, createCompanionReceiver } from "../../src/inbound/companion.js";
@@ -958,4 +959,41 @@ it("retains a pending voice initializer without spending retries on repeated shu
   });
   await restarted.recover();
   expect(submit).toHaveBeenCalledTimes(1);
+});
+
+describe("Companion model provider failures", () => {
+  function failRun(s: ReturnType<typeof setup>, error: string) {
+    s.dispatchReply.mockImplementationOnce(async (input: any) => {
+      input.replyOptions.onAgentRunStart?.("native-run");
+      recordInkboxReplyLifecycle({ runId: "native-run", stream: "lifecycle", data: { phase: "start" } });
+      recordInkboxReplyLifecycle({ runId: "native-run", stream: "lifecycle", data: { phase: "error", error } });
+      await input.delivery.deliver({ text: error, isError: true });
+      return { dispatched: true, admission: { kind: "dispatch" }, dispatchResult: { queuedFinal: false, counts: { tool: 0, block: 0, final: 1 }, beforeAgentRunBlocked: false } };
+    });
+  }
+
+  it.each([
+    ["⚠️ API provider returned a billing error, your API key has run out of credits or has an insufficient balance.", "model_quota_exceeded"],
+    ["HTTP 401 authentication_error: invalid x-api-key", "model_auth_failed"],
+  ])("reports a classified native run failure with its code across a restart: %s", async (error, code) => {
+    const s = setup("imessage");
+    failRun(s, error);
+    const received = event("ordinary", 1, "imessage");
+    await dispatchInbound(received, s.bridge.handlers);
+    await settle(s.bridge);
+    expect(s.dispatchReply).toHaveBeenCalledTimes(1);
+    expect(await s.bridge.deliveryState(received)).toEqual({ state: "failed", code });
+    // The settled ordinary job moves to the durable terminal receipts.
+    expect(Object.keys((await journal()).value.jobs)).toEqual([]);
+    expect(await s.makeBridge().deliveryState(received)).toEqual({ state: "failed", code });
+  });
+
+  it("keeps an unclassified native run failure on its existing outcome", async () => {
+    const s = setup("imessage");
+    failRun(s, "Context overflow: prompt too large for the model.");
+    const received = event("ordinary", 1, "imessage");
+    await dispatchInbound(received, s.bridge.handlers);
+    await settle(s.bridge);
+    expect(await s.makeBridge().deliveryState(received)).toBe("completed");
+  });
 });

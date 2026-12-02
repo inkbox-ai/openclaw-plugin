@@ -19,11 +19,11 @@ import { contextBuffer } from "./context-buffer.js";
 import { ensureNativeApprovalContext, nativeApprovalScope, resolveNativeApproval, trackNativeApprovalTurn, type NativeApprovalBinding } from "./native-approvals.js";
 import { verifyNativeIMessageTarget } from "../imessage-threading.js";
 import { mentionsAgent, isLocalControl, sameAuthor, controlText, whatsappCommandText, isCompanionControl } from "./reply-policy.js";
-import { createInkboxTextReplyCapture } from "../reply-capture.js";
+import { createInkboxTextReplyCapture, trackNativeRunOutcome } from "../reply-capture.js";
 import { beginSilentSendCapture } from "../silent-send-capture.js";
 import { isInkboxSilentReply, transformInkboxReplyPayload, withInkboxGroupSilenceDefault } from "../silent-reply.js";
 import { canonicalInkboxSessionOverride } from "../session-key.js";
-import { COMPANION_MAX_BYTES, createCompanionReceiver, type CompanionReply, type CompanionInput } from "./companion.js";
+import { COMPANION_MAX_BYTES, createCompanionReceiver, type CompanionReply, type CompanionInput, type CompanionEventState } from "./companion.js";
 import { a2aFailureShape, settleCaughtA2AFailure } from "../a2a-failure.js";
 import { INKBOX_HD_AUDIO_FORMAT, RealtimeCallAudio } from "../realtime-audio.js";
 import { createHash, randomUUID } from "node:crypto";
@@ -276,8 +276,9 @@ export interface InkboxSessionBridge {
   handlers: InboundHandlers;
   wsHandler: InkboxWsHandler;
   activeCalls: Map<string, ActiveCall>;
-  eventState(eventId: string): Promise<"absent" | "pending" | "completed" | "uncertain">;
-  deliveryState(event: Record<string, any>): Promise<"absent" | "pending" | "completed" | "uncertain">;
+  eventState(eventId: string): Promise<CompanionEventState>;
+  /** A classified model failure is reported as `{ state: "failed", code }`. */
+  deliveryState(event: Record<string, any>): Promise<CompanionEventState>;
   catchUpA2A(): Promise<void>;
   catchUpHostedCalls(): Promise<void>;
   catchUpCompanion(): Promise<void>;
@@ -6216,6 +6217,7 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
       const finals: string[] = [];
       let completedSilently = false;
       const turn = companionTurn(input);
+      const run = trackNativeRunOutcome();
       const uploadedMedia = new Set<string>();
       const whatsappMediaReplies = new Set<string>();
       const attachmentNotices = new Set<string>();
@@ -6223,9 +6225,9 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
         const aliases: Record<string, string> = { "/clear": "/new", "/cancel": "/stop", "/health": "/status" };
         turn.rawText = aliases[input.rawText.toLowerCase()] ?? input.rawText;
       }
-      await dispatchInboundTurn({
+      try { await dispatchInboundTurn({
         ...opts, activeCalls, turn,
-        replyOptionsOverride: { disableBlockStreaming: true, abortSignal: opts.abortSignal },
+        replyOptionsOverride: { disableBlockStreaming: true, abortSignal: opts.abortSignal, onAgentRunStart: run.onAgentRunStart },
         onCompletedSilently: () => { completedSilently = true; },
         deliveryOverride: {
           deliver: async (payload, info) => {
@@ -6284,7 +6286,9 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
             return { visibleReplySent: false, suppression: { reason: "channel_transform" } };
           },
         },
-      });
+      }); } finally { run.release(); }
+      const failureCode = run.failureCode();
+      if (failureCode) await input.recordModelFailure?.(failureCode);
       // Older hosts can consume the final when completed blocks were emitted.
       // A proven final send must not resurrect earlier progress as a new reply.
       return finals.length ? finals : blocks.filter((block) => !completedSilently || block.isError).map((block) => block.text);

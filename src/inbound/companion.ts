@@ -15,6 +15,7 @@ import type { InkboxRuntime, InkboxPluginConfig } from "../client.js";
 import { withFileLock } from "openclaw/plugin-sdk/file-lock";
 import type { CompanionChannel, CompanionMetadata, CompanionReplyContext } from "@inkbox/sdk";
 import type { WhatsAppSendIntent } from "../native-source.js";
+import { MODEL_FAILURE_CODES, type ModelFailureCode } from "../model-failure.js";
 
 export const COMPANION_MAX_BYTES = 128 * 1024;
 const NATIVE_BURST_MAX_SOURCES = 8, NATIVE_BURST_MAX_CHARS = 4000;
@@ -29,9 +30,11 @@ function nativeSources(event: Record<string, any>): string[] {
   return event._openclawNativeIMessage?.sourceMessageIds ?? [event.data.message.id];
 }
 type Channel = CompanionChannel | "whatsapp";
+/** A classified model failure carries its code; every other outcome stays a plain state. */
+export type CompanionEventState = "absent" | "pending" | "completed" | "uncertain" | { state: "failed"; code: ModelFailureCode };
 export type CompanionReply = Omit<CompanionReplyContext, "to" | "cc" | "channel"> & { channel: Channel; slackRoute?: SlackRoute; to?: string[]; cc?: string[]; identityId?: string };
 type Metadata = Omit<CompanionMetadata, "channel"> & { channel: Channel };
-type Job = { voiceNoteDeadline?: number; voiceNoteResolved?: boolean; nativeMediaDelivered?: boolean; mediaReplies?: { path: string; text: string }[]; mediaUploads?: Record<string, { id?: string }>; replyNotAttempted?: boolean; awaitingUploads?: boolean; slackStopTarget?: string | null; sendUnconfirmed?: boolean; stopTargets?: string[]; stoppedBy?: string; nativeThreaded?: boolean; nativeOwner?: { sessionKey: string; runId: string }; uncertaintyRecorded?: boolean; toolSends?: Record<string, { kind?: "approval" | "attachment"; whatsappKey?: string; whatsappUncertain?: boolean; whatsappDestination?: WhatsAppSendIntent["destination"]; whatsappDestinationEvidence?: WhatsAppSendIntent["destinationEvidence"]; whatsappConversationId?: string; whatsappMediaIds?: string[]; whatsappReplyToMessageId?: string; whatsappRejection?: WhatsAppSendRejection; whatsappLookups?: number; uploadKey?: string; uploadLookups?: number; uploadFingerprint?: string; uploadTarget?: { connectionId: string; conversationId: string; workspaceId: string }; messageId?: string; text?: string; failed?: boolean; upload?: SlackUploadReceipt }>; nativeComplete?: boolean; burstAt?: number; mergedInto?: string; event: Record<string, any>; identityId: string; state: "pending" | "submitting" | "reply_pending" | "sending" | "done" | "paused"; reason?: string; outboundIds?: string[]; replies?: string[]; reply?: CompanionReply; sponsor?: string; sponsorContactId?: string | null; sources?: string[]; senderContactId?: string | null; attempts?: number; retryAt?: number };
+type Job = { voiceNoteDeadline?: number; voiceNoteResolved?: boolean; nativeMediaDelivered?: boolean; mediaReplies?: { path: string; text: string }[]; mediaUploads?: Record<string, { id?: string }>; replyNotAttempted?: boolean; awaitingUploads?: boolean; slackStopTarget?: string | null; sendUnconfirmed?: boolean; stopTargets?: string[]; stoppedBy?: string; nativeThreaded?: boolean; nativeOwner?: { sessionKey: string; runId: string }; uncertaintyRecorded?: boolean; toolSends?: Record<string, { kind?: "approval" | "attachment"; whatsappKey?: string; whatsappUncertain?: boolean; whatsappDestination?: WhatsAppSendIntent["destination"]; whatsappDestinationEvidence?: WhatsAppSendIntent["destinationEvidence"]; whatsappConversationId?: string; whatsappMediaIds?: string[]; whatsappReplyToMessageId?: string; whatsappRejection?: WhatsAppSendRejection; whatsappLookups?: number; uploadKey?: string; uploadLookups?: number; uploadFingerprint?: string; uploadTarget?: { connectionId: string; conversationId: string; workspaceId: string }; messageId?: string; text?: string; failed?: boolean; upload?: SlackUploadReceipt }>; nativeComplete?: boolean; failureCode?: ModelFailureCode; burstAt?: number; mergedInto?: string; event: Record<string, any>; identityId: string; state: "pending" | "submitting" | "reply_pending" | "sending" | "done" | "paused"; reason?: string; outboundIds?: string[]; replies?: string[]; reply?: CompanionReply; sponsor?: string; sponsorContactId?: string | null; sources?: string[]; senderContactId?: string | null; attempts?: number; retryAt?: number };
 type Activation = { state: "submitting" | "initialized" | "paused"; sources: string[]; triggerId: string; sponsor: string; sponsorContactId?: string | null; reply: CompanionReply };
 // Context-only lifecycle history is bounded; send and source receipts are not expired.
 const WHATSAPP_OBSERVATION_RETENTION_MS = 24 * 60 * 60 * 1000;
@@ -39,7 +42,7 @@ const WHATSAPP_OBSERVATION_LIMIT = 1024;
 type WhatsAppObservation = { createdAt?: number; identityId: string; messageId: string; body?: string; conversationId?: string };
 type WhatsAppReactionCursor = { identityId: string; actor: string; targetMessageId: string; revision: number };
 type Journal = { whatsappObservations?: Record<string, WhatsAppObservation>; whatsappReactionOrder?: Record<string, WhatsAppReactionCursor>; jobs: Record<string, Job>; activations: Record<string, Activation>; context?: Record<string, string[]> };
-export type CompanionInput = { recordMediaReply(path: string, text: string): Promise<void>; whatsappMediaUpload(fingerprint: string, prepare: () => Promise<() => Promise<string>>): Promise<string>; media?: { path: string; contentType: string }[]; key: string; messageId: string; channel: Channel; body: string; reply: CompanionReply; event: Record<string, any>; author: string; rawText: string; wasMentioned: boolean; commandAuthorized: boolean; validateBeforeDispatch(): Promise<void>; recordDelivery(messageId: string): Promise<void>; recordIMessageAccepted?(message: any): Promise<void>; bindNativeOwner(sessionKey: string, runId: string): Promise<void>; nativeTerminal(): Promise<void>; beforeApprovalSend(approvalId: string): Promise<void>; afterApprovalSend(approvalId: string, messageId: string): Promise<void>; whatsappReplyTarget?(idempotencyKey: string): Promise<string | undefined>; whatsappReplyDestination?(idempotencyKey: string): Promise<WhatsAppSendIntent["destination"]>; beforeToolSend(callId: string, intent?: WhatsAppSendIntent, automatic?: boolean): Promise<void>; validateToolUpload(automatic: boolean, ownCallId?: string): Promise<void>; beforeToolUpload(callId: string, intent: SlackUploadIntent): Promise<SlackUploadReceipt | undefined>; afterToolSend(callId: string, messageId: string, text?: string, uncertain?: boolean, conversationId?: string): Promise<void>; rejectToolSend(callId: string, idempotencyKey: string, policy: WhatsAppSendRejection): Promise<void>; rejectToolUpload(callId: string): Promise<void>; afterToolUpload(callId: string, receipt: SlackUploadReceipt): Promise<void>; inspectToolUpload(receipt: SlackUploadReceipt): Promise<void> };
+export type CompanionInput = { recordMediaReply(path: string, text: string): Promise<void>; recordModelFailure?(code: ModelFailureCode): Promise<void>; whatsappMediaUpload(fingerprint: string, prepare: () => Promise<() => Promise<string>>): Promise<string>; media?: { path: string; contentType: string }[]; key: string; messageId: string; channel: Channel; body: string; reply: CompanionReply; event: Record<string, any>; author: string; rawText: string; wasMentioned: boolean; commandAuthorized: boolean; validateBeforeDispatch(): Promise<void>; recordDelivery(messageId: string): Promise<void>; recordIMessageAccepted?(message: any): Promise<void>; bindNativeOwner(sessionKey: string, runId: string): Promise<void>; nativeTerminal(): Promise<void>; beforeApprovalSend(approvalId: string): Promise<void>; afterApprovalSend(approvalId: string, messageId: string): Promise<void>; whatsappReplyTarget?(idempotencyKey: string): Promise<string | undefined>; whatsappReplyDestination?(idempotencyKey: string): Promise<WhatsAppSendIntent["destination"]>; beforeToolSend(callId: string, intent?: WhatsAppSendIntent, automatic?: boolean): Promise<void>; validateToolUpload(automatic: boolean, ownCallId?: string): Promise<void>; beforeToolUpload(callId: string, intent: SlackUploadIntent): Promise<SlackUploadReceipt | undefined>; afterToolSend(callId: string, messageId: string, text?: string, uncertain?: boolean, conversationId?: string): Promise<void>; rejectToolSend(callId: string, idempotencyKey: string, policy: WhatsAppSendRejection): Promise<void>; rejectToolUpload(callId: string): Promise<void>; afterToolUpload(callId: string, receipt: SlackUploadReceipt): Promise<void>; inspectToolUpload(receipt: SlackUploadReceipt): Promise<void> };
 class SenderNotPermitted extends Error {}
 function retryableRead(error: unknown, depth = 0): boolean {
   if (error instanceof WhatsAppReadinessPending) return true;
@@ -544,6 +547,10 @@ export function createCompanionReceiver(opts: {
       } else if (receipt.status === "failed") send.failed = true;
     }, [id]); };
     return {
+      recordModelFailure: async (code: ModelFailureCode) => { await mutate((j) => {
+        const job = j.jobs[id]!;
+        if (job.state === "submitting" && !job.stoppedBy) job.failureCode = code;
+      }, [id]); },
       recordMediaReply: async (filePath: string, text: string) => { await mutate((j) => {
         const job = j.jobs[id]!;
         if (job.state !== "submitting" || job.stoppedBy) throw new Error("The native turn no longer owns this attachment.");
@@ -1223,7 +1230,7 @@ export function createCompanionReceiver(opts: {
     return task;
   }
   return {
-    async eventState(eventId: string): Promise<"absent" | "pending" | "completed" | "uncertain"> {
+    async eventState(eventId: string): Promise<CompanionEventState> {
       const identityId = (await opts.runtime.getIdentity()).id;
       let job = await readJob(hash(`${identityId}:${eventId}`));
       if (!job) return "absent";
@@ -1235,7 +1242,7 @@ export function createCompanionReceiver(opts: {
         if (!parent || parent.identityId !== identityId) return "uncertain";
         job = parent;
       }
-      if (job.state === "done") return "completed";
+      if (job.state === "done") return job.failureCode && MODEL_FAILURE_CODES.includes(job.failureCode) ? { state: "failed", code: job.failureCode } : "completed";
       if (job.state === "paused") return "uncertain";
       return "pending";
     },
