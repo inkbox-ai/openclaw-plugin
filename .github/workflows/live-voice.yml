@@ -105,6 +105,7 @@ jobs:
           # --skip-health: onboard otherwise waits for a running gateway, and
           # ours starts in a later step.
           openclaw onboard --non-interactive \
+            --skip-bootstrap \
             --auth-choice openai-api-key \
             --openai-api-key "$OPENAI_API_KEY" \
             --secret-input-mode plaintext \

@@ -94,6 +94,7 @@ jobs:
           if [ "${{ matrix.mode }}" = "real" ]; then
             # Native model metadata preserves reasoning and token budgets.
             openclaw onboard --non-interactive \
+              --skip-bootstrap \
               --auth-choice openai-api-key \
               --openai-api-key "$OPENAI_API_KEY" \
               --secret-input-mode plaintext \
@@ -105,6 +106,7 @@ jobs:
           else
             # Only the deterministic mock needs a custom-compatible endpoint.
             openclaw onboard --non-interactive \
+              --skip-bootstrap \
               --auth-choice custom-api-key \
               --custom-base-url "http://127.0.0.1:8088/v1" \
               --custom-model-id "mock-model" \
