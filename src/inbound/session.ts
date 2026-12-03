@@ -6299,13 +6299,18 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
           },
         },
       }); } finally { run.release(); }
-      const failureCode = run.failureCode();
+      const refused = run.failureCode();
+      let failureCode = refused;
+      // A turn whose reply was already accepted was answered; an unconfirmed one stays uncertain.
+      if (refused && turn.nativeSource?.replyChannel) {
+        try { if (await terminalReceipt(opts.runtime, turn.nativeSource)) return []; } catch { failureCode = undefined; }
+      }
       if (failureCode) await input.recordModelFailure?.(failureCode);
       // Older hosts can consume the final when completed blocks were emitted.
       // A proven final send must not resurrect earlier progress as a new reply.
       const texts = finals.length ? finals : blocks.filter((block) => !completedSilently || block.isError).map((block) => block.text);
       // A refused run's replies are the host's failure copy: the correspondent gets one apology instead.
-      return failureCode && texts.length ? [MODEL_FAILURE_REPLY] : texts;
+      return refused && texts.length ? [MODEL_FAILURE_REPLY] : texts;
     },
     async deliverMedia(input, filePath, text) {
       const source = companionTurn(input).nativeSource;

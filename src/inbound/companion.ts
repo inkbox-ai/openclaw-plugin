@@ -860,7 +860,8 @@ export function createCompanionReceiver(opts: {
       // certainty evidence also stay fenced. An accepted source response already
       // answers this turn; do not append a redundant automatic acknowledgement.
       if (m.channel === "whatsapp" && Object.values(current.toolSends ?? {}).some((send) => !rejectedWhatsAppOutreach(send, current) && Boolean((sourceWhatsAppSend(send, current) && (send.whatsappReplyToMessageId || (send.messageId && send.whatsappUncertain === false && !current.nativeMediaDelivered))) || (send.whatsappKey && send.whatsappUncertain !== false)))) {
-        await mutate((j) => { j.jobs[id]!.replies = []; j.jobs[id]!.state = "done"; });
+        // The explicit send answered the turn, so a later refusal is not its outcome.
+        await mutate((j) => { j.jobs[id]!.replies = []; delete j.jobs[id]!.failureCode; j.jobs[id]!.state = "done"; });
         activity(job.event, "completed"); return;
       }
       const savedSponsor = current.sponsor ?? (await read()).activations[scope]?.sponsor ?? author;

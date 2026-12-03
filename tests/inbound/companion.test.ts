@@ -1059,6 +1059,28 @@ describe("Companion model provider failures", () => {
     expect(await s.bridge.deliveryState(received)).toBe("absent");
   });
 
+  it("keeps a Companion email turn answered when its reply was accepted before the refusal", async () => {
+    const s = setup("mail");
+    terminal.receipt = async () => "accepted-reply";
+    failRun(s, "HTTP 402: Payment Required", { text: billing });
+    const received = event("ordinary", 1, "mail");
+    await dispatchInbound(received, s.bridge.handlers);
+    await settle(s.bridge);
+    expect(await s.bridge.deliveryState(received)).toBe("completed");
+    expect(sentMessages(s)).toEqual([]);
+  });
+
+  it("leaves a Companion email turn uncertain when its reply was submitted but is unconfirmed", async () => {
+    const s = setup("mail");
+    terminal.receipt = async () => { throw new Error("The terminal reply is unconfirmed; automatic reply withheld."); };
+    failRun(s, "HTTP 402: Payment Required", { text: billing });
+    const received = event("ordinary", 1, "mail");
+    await dispatchInbound(received, s.bridge.handlers);
+    await settle(s.bridge);
+    expect(await s.bridge.deliveryState(received)).toBe("uncertain");
+    expect(sentMessages(s)).toEqual([]);
+  });
+
   it("leaves a plain turn uncertain when its reply was submitted but is unconfirmed", async () => {
     const s = setup("mail");
     terminal.receipt = async () => { throw new Error("The terminal reply is unconfirmed; automatic reply withheld."); };
