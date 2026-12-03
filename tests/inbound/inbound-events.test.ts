@@ -121,7 +121,8 @@ afterEach(async () => {
   for (const handler of handlers.splice(0)) handler.close();
   vi.useRealTimers();
   vi.unstubAllEnvs();
-  await rm(join(dir, ".."), { recursive: true, force: true });
+  // Handlers close without waiting for blocked work, which may still be writing the queue.
+  await rm(join(dir, ".."), { recursive: true, force: true, maxRetries: 5 });
 });
 
 describe("localDeliveryMode", () => {

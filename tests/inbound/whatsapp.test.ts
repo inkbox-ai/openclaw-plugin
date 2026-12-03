@@ -30,6 +30,7 @@ import { bindNativeOwner, settleNativeOwner } from "../../src/native-owner.js";
 import { activeNativeSource, bindNativeSource } from "../../src/native-source.js";
 import { registerSendIMessage } from "../../src/tools/send-imessage.js";
 import { registerWhatsAppTools } from "../../src/tools/whatsapp.js";
+import { recordInkboxReplyLifecycle } from "../../src/reply-capture.js";
 function fixture() {
   const identity: any = {
     id: "11111111-1111-4111-8111-111111111111",
@@ -685,6 +686,28 @@ it.each(["accepted", "uncertain", "rejected"])("preserves an explicit tool quote
   expect(caught).toBeUndefined();
   expect(f.dispatchReply).toHaveBeenCalledOnce();
   expect(f.identity.sendWhatsApp).toHaveBeenCalledTimes(outcome === "rejected" ? 2 : 1);
+});
+
+it("keeps a WhatsApp turn answered when its explicit reply was accepted before a refusal", async () => {
+  const f = fixture();
+  f.runtime.getClient = async () => ({ contacts: { lookup: async () => [] }, messageSends: { lookup: vi.fn(async () => "accepted-original") } });
+  f.dispatchReply.mockImplementationOnce(async (input: any) => {
+    input.replyOptions?.onAgentRunStart?.("refused-run");
+    const tools = new Map<string, any>();
+    registerWhatsAppTools({ registerTool(def: any) {
+      const tool = typeof def === "function" ? def({ sessionKey: input.routeSessionKey }) : def;
+      tools.set(tool.name, tool);
+    } }, f.runtime);
+    await tools.get("inkbox_send_whatsapp").execute("first", { text: "Tool answer", replyToMessageId: event().data.message.id });
+    recordInkboxReplyLifecycle({ runId: "refused-run", stream: "lifecycle", data: { phase: "start" } });
+    recordInkboxReplyLifecycle({ runId: "refused-run", stream: "lifecycle", data: { phase: "error", error: "HTTP 402: Payment Required" } });
+    await input.delivery.deliver({ text: "HTTP 402: Payment Required", isError: true }, { kind: "final" });
+    return { dispatched: true };
+  });
+  const b = f.bridge(); await dispatchInbound(event(), b.handlers); await settle(b);
+  expect(f.identity.sendWhatsApp).toHaveBeenCalledOnce();
+  expect(f.identity.sendWhatsApp.mock.calls[0][0].text).toBe("Tool answer");
+  expect(await b.deliveryState(event())).toBe("completed");
 });
 
 it.each(["lost-response", "uncertain-response"])("fences a plain source send from a changed final after recovery (%s)", async (outcome) => {

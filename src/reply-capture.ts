@@ -1,6 +1,7 @@
+import { classifyModelFailure, type ModelFailureCode } from "./model-failure.js";
 import { isInkboxSilentReply } from "./silent-reply.js";
 
-type NativeOutcome = { runId?: string; failed?: boolean };
+type NativeOutcome = { runId?: string; failed?: boolean; error?: string };
 // Dispatch and plugin registration can use separate host module graphs.
 const registry = Symbol.for("inkbox.reply-outcomes.v1");
 const state = globalThis as typeof globalThis & { [registry]?: Set<NativeOutcome> };
@@ -13,10 +14,30 @@ export function recordInkboxReplyLifecycle(event: {
   for (const outcome of outcomes) {
     if (outcome.runId !== event.runId) continue;
     const { phase, aborted, stopReason } = event.data ?? {};
-    if (phase === "start") outcome.failed = undefined;
-    if (phase === "error") outcome.failed = true;
+    if (phase === "start") { outcome.failed = undefined; outcome.error = undefined; }
+    if (phase === "error") {
+      outcome.failed = true;
+      outcome.error = typeof event.data?.error === "string" ? event.data.error : undefined;
+    }
     if (phase === "end") outcome.failed = aborted === true || stopReason === "error" || stopReason === "aborted";
   }
+}
+
+/** Follow the terminal outcome of the native run a dispatch starts. */
+export function trackNativeRunOutcome() {
+  const outcome: NativeOutcome = {};
+  outcomes.add(outcome);
+  return {
+    onAgentRunStart(runId: string): void {
+      if (outcome.runId === runId) return;
+      Object.assign(outcome, { runId, failed: undefined, error: undefined });
+    },
+    /** The provider failure that ended the run, when it can be classified. */
+    failureCode(): ModelFailureCode | undefined {
+      return outcome.failed ? classifyModelFailure(outcome.error) : undefined;
+    },
+    release(): void { outcomes.delete(outcome); },
+  };
 }
 
 /** Capture an auxiliary agent answer without claiming delivery to a conversation. */
