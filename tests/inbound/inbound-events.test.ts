@@ -519,11 +519,12 @@ describe("createInboundEventHandler", () => {
     await handler.handle(inboundEvent(undefined, { delivery_id: "0f9e8d7c-6b5a-4c3d-8e2f-1a0b9c8d7e6f" }));
     await handler.handle(inboundEvent(undefined, { delivery_id: "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d", source: OTHER_SOURCE }));
     await until(() => d.runTurn.mock.calls.length === 2, "two sources");
-    expect(d.runTurn.mock.calls.map(([turn]: any[]) => turn.source)).toEqual(["payments", "billing"]);
-    resolvers[0]();
+    expect(d.runTurn.mock.calls.map(([turn]: any[]) => turn.source).sort()).toEqual(["billing", "payments"]);
+    // The two sources start concurrently, so their start order is not fixed.
+    resolvers[d.runTurn.mock.calls.findIndex(([turn]: any[]) => turn.source === "payments")]();
     await until(() => d.runTurn.mock.calls.length === 3, "next turn for the source");
     expect(d.runTurn.mock.calls[2][0].source).toBe("payments");
-    resolvers.slice(1).forEach((resolve) => resolve());
+    resolvers.forEach((resolve) => resolve());
     await until(() => handler.activity() === 0, "idle");
   });
 
