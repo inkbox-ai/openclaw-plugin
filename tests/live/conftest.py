@@ -51,7 +51,7 @@ UNANSWERED_LIMIT = 10
 MIN_FREE_SLOTS = 4
 STALE_CALL_AGE_S = 15 * 60
 RESET_SETUP_TIMEOUT_S = 30.0
-RESET_REQUEST_TIMEOUT_S = 2.0
+RESET_REQUEST_TIMEOUT_S = 5.0
 RESET_POLL_S = 0.5
 RESET_MAX_POLLS = 60
 
@@ -264,8 +264,8 @@ def _reset_endpoints(clients, deadline):
             raise RuntimeError("live reset identity has no phone number")
         return (aut, str(aut_nums[0].id), aut_nums[0].number,
                 remote, str(remote_nums[0].id), remote_nums[0].number)
-    except Exception:
-        raise RuntimeError("live reset endpoints unavailable") from None
+    except Exception as exc:
+        raise RuntimeError(f"live reset endpoints unavailable ({type(exc).__name__})") from None
 
 
 def _window_count(client, pid: str, counterparty_number: str, *, deadline=None, allow_first_contact=False) -> int | None:
