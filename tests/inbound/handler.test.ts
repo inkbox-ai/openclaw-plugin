@@ -152,6 +152,16 @@ describe("handleInkboxWebhook", () => {
     await first;
   });
 
+  it("dedups computer events by event id across delivery attempts", async () => {
+    const onComputer = vi.fn();
+    const opts = { signingKey: "whsec_x", dedup: new RequestIdDedup(), handlers: { onComputer } };
+    const body = JSON.stringify({ id: "evt_1", event_type: "computer.failed", data: { computer_id: "computer-1" } });
+
+    expect((await handleInkboxWebhook(body, baseHeaders, opts)).body).toBe("ok");
+    expect((await handleInkboxWebhook(body, { ...baseHeaders, "x-inkbox-request-id": "req-2" }, opts)).body).toBe("dup");
+    expect(onComputer).toHaveBeenCalledTimes(1);
+  });
+
   it("returns 400 on invalid JSON body", async () => {
     const out = await handleInkboxWebhook("{not-json", baseHeaders, {
       signingKey: "whsec_x",

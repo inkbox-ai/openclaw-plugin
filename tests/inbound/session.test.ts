@@ -7002,6 +7002,42 @@ describe("createInkboxSessionBridge", () => {
     expect(ctxPayload.message.body).toContain("UNVERIFIED external event");
   });
 
+  it("keeps one session per computer, apart from contact sessions, and sends nothing", async () => {
+    const { runtime, sendText, sendIMessage } = createRuntime();
+    const channelRuntime = createChannelRuntime("Looked into it.");
+    const bridge = createInkboxSessionBridge({
+      cfg: {},
+      account: { accountId: "default", identity: "smoke-agent", config: { identity: "smoke-agent" } } as any,
+      runtime: runtime as any,
+      channelRuntime,
+    });
+    const computerEvent = (id: string, eventType: string, computerId: string, extra: Record<string, unknown> = {}) => ({
+      id,
+      event_type: eventType,
+      created_at: "2026-12-04T00:00:00Z",
+      data: { computer_id: computerId, identity_id: "identity-1", agent_handle: "smoke-agent", state: "running", ...extra },
+    });
+
+    await bridge.handlers.onComputer?.(computerEvent("event-1", "computer.started", "computer-a"));
+    await bridge.handlers.onComputer?.(computerEvent("event-2", "computer.failed", "computer-a", { state: "failed", failure_category: "boot" }));
+    await bridge.handlers.onComputer?.(computerEvent("event-3", "computer.started", "computer-b"));
+    await bridge.handlers.onComputer?.({ id: "event-4", event_type: "computer.started", data: {} });
+
+    const runs = channelRuntime.inbound.dispatchReply.mock.calls.map((call) => call[0]);
+    expect(runs.map((run) => run.routeSessionKey)).toEqual([
+      "agent:main:inkbox:direct:computer:computer-a",
+      "agent:main:inkbox:direct:computer:computer-a",
+      "agent:main:inkbox:direct:computer:computer-b",
+    ]);
+    const body = runs[1].ctxPayload.message.body as string;
+    expect(body).toContain("[inkbox:computer event=computer.failed computer_id=computer-a state=failed failure_category=boot]");
+    expect(body).toContain("Failure category: boot.");
+    expect(runs[1].ctxPayload.extra.InkboxMode).toBe("external");
+    expect(channelRuntime.deliveryResults.every((result) => result.visibleReplySent === false)).toBe(true);
+    expect(sendText).not.toHaveBeenCalled();
+    expect(sendIMessage).not.toHaveBeenCalled();
+  });
+
   describe("inbound.received", () => {
     const deliveryId = "2b0c3f4e-8a51-4f3e-9d0a-5c1e7b6a9f10";
     const envelopeId = `evt_${"a".repeat(64)}`;
