@@ -720,3 +720,15 @@ running the script again. Stopping the account stops the queue: a running script
 is killed and retried on the next start, and a running turn is aborted and
 reported as interrupted. A report rejected because the event was delivered again since
 counts as done.
+
+### Computer events
+
+The plugin handles `computer.created`, `computer.started`, `computer.stopped`,
+`computer.paused`, `computer.resumed`, `computer.failed` and `computer.deleted`
+for the identity's computers, whether they arrive through a webhook subscription
+or as a hosted agent trigger. Each computer has its own session,
+`computer:<computer_id>`, so later events for that computer share its history and
+never join a contact's conversation. The turn names the event, computer ID, state
+and failure category. The reply is not delivered anywhere; the agent acts with
+tools. The plugin does not subscribe to these events; add them to a subscription
+for the identity to receive them.
