@@ -2,7 +2,7 @@
 
 ## 0.2.29 (unreleased)
 
-- Handle `computer.created`, `computer.started`, `computer.stopped`, `computer.paused`, `computer.resumed`, `computer.failed` and `computer.deleted` events, delivered by a webhook subscription or as a hosted agent trigger. Each computer has its own session, keyed on `data.computer_id`, so repeat events for one computer share history and never join a contact's conversation. The turn names the event, computer ID, state and failure category; the agent's text reply is not sent anywhere. Webhook subscriptions are unchanged.
+- Handle `computer.created`, `computer.started`, `computer.stopped`, `computer.paused`, `computer.resumed`, `computer.failed` and `computer.deleted` events, delivered by a webhook subscription or as a hosted agent trigger. Each computer has its own session, keyed on `data.computer_id`, so repeat events for one computer share history and never join a contact's conversation. The turn names the event, computer ID, state and failure category; the agent's text reply is not sent anywhere. Webhook subscriptions are unchanged. A redelivered computer event with the same `id` is not run again.
 
 ## 0.2.28 (unreleased)
 
