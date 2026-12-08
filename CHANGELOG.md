@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.29 (unreleased)
+
+- Handle `computer.created`, `computer.started`, `computer.stopped`, `computer.paused`, `computer.resumed`, `computer.failed` and `computer.deleted` events, delivered by a webhook subscription or as a hosted agent trigger. Each computer has its own session, keyed on `data.computer_id`, so repeat events for one computer share history and never join a contact's conversation. The turn names the event, computer ID, state and failure category; the agent's text reply is not sent anywhere. Webhook subscriptions are unchanged. A redelivered computer event with the same `id` is not run again.
+
 ## 0.2.28 (unreleased)
 
 - Report a hosted Companion delivery whose native run ended because the model provider refused or could not serve it as `{ state: "failed", code }` from the delivery state, with `code` one of `model_quota_exceeded`, `model_auth_failed` or `model_unavailable`. The code is kept with the settled job, including its archived terminal receipt, so it survives a restart. Plain email, text and iMessage turns report the same way. When the provider refused the turn, the correspondent receives one short apology instead of the provider's error text. Run failures that cannot be classified keep their existing outcome and reply.

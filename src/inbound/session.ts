@@ -24,6 +24,7 @@ import { classifyModelFailure, MODEL_FAILURE_REPLY, type ModelFailureCode } from
 import { beginSilentSendCapture } from "../silent-send-capture.js";
 import { isInkboxSilentReply, transformInkboxReplyPayload, withInkboxGroupSilenceDefault } from "../silent-reply.js";
 import { canonicalInkboxSessionOverride } from "../session-key.js";
+import { renderComputerEvent } from "./computer-events.js";
 import { COMPANION_MAX_BYTES, createCompanionReceiver, type CompanionReply, type CompanionInput, type CompanionEventState } from "./companion.js";
 import { a2aFailureShape, settleCaughtA2AFailure } from "../a2a-failure.js";
 import { INKBOX_HD_AUDIO_FORMAT, RealtimeCallAudio } from "../realtime-audio.js";
@@ -6481,6 +6482,23 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
     },
     async onA2A(event) {
       await ingestA2A(event);
+    },
+    async onComputer(event) {
+      const computer = renderComputerEvent(event);
+      if (!computer) return;
+      const key = `computer:${computer.computerId}`;
+      await dispatchOrdinary(event.id, { ...opts, activeCalls, turn: {
+        mode: "external",
+        contactKey: key,
+        sessionKeyOverride: key,
+        fromLabel: `Computer ${computer.computerId}`,
+        conversationLabel: `Computer ${computer.computerId} events`,
+        body: computer.text,
+        messageId: `computer:${event.id ?? randomUUID()}`,
+        threadId: key,
+        timestamp: parseTimestamp(event.created_at ?? event.timestamp) ?? Date.now(),
+        raw: event,
+      } });
     },
     async onMail(event) {
       // Hard failure events wake the agent for recovery; the success

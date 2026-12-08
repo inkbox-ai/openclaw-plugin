@@ -151,7 +151,8 @@ export async function handleInkboxWebhook(
   }
   const eventId =
     parsed.event_type === INBOUND_RECEIVED ? inboundDeliveryKey(parsed.data as Record<string, any>) ?? "" :
-    ["message.received", "text.received", "imessage.received", "call.ended"].includes(String(parsed.event_type)) &&
+    (["message.received", "text.received", "imessage.received", "call.ended"].includes(String(parsed.event_type)) ||
+      String(parsed.event_type).startsWith("computer.")) &&
     typeof parsed.id === "string" ? parsed.id : "";
   const dedupId = eventId ? `inkbox:event:${eventId}` : requestId;
   const durableCompanion = "companion" in parsed && parsed.companion != null &&

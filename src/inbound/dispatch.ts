@@ -79,6 +79,8 @@ export interface InboundHandlers {
   // subscription is owned by the agent identity, not a phone number.
   onIMessage?(event: IMessageWebhookPayload): Promise<void> | void;
   onA2A?(event: Record<string, unknown>): Promise<void> | void;
+  // `computer.*` lifecycle events for computers this identity owns.
+  onComputer?(event: Record<string, any>): Promise<void> | void;
   onCallEnded?(event: CallEndedWebhookPayload): Promise<void> | void;
   // `inbound.received`: a request from an external service, routed by the
   // server. Delivered only in local delivery mode.
@@ -103,7 +105,7 @@ export interface InboundHandlers {
 }
 
 export interface DispatchResult {
-  kind: "transcription" | "slack" | "mail" | "text" | "imessage" | "whatsapp" | "a2a" | "call-ended" | "call" | "inbound" | "external";
+  kind: "transcription" | "slack" | "mail" | "text" | "imessage" | "whatsapp" | "a2a" | "computer" | "call-ended" | "call" | "inbound" | "external";
   // Only populated for kind="call". The handler builds the response body
   // from this.
   callDecision?: InboundCallDecision;
@@ -195,6 +197,10 @@ export async function dispatchInbound(
     if (eventType.startsWith("a2a.")) {
       await handlers.onA2A?.(parsed as Record<string, unknown>);
       return { kind: "a2a" };
+    }
+    if (eventType.startsWith("computer.")) {
+      await handlers.onComputer?.(parsed as Record<string, any>);
+      return { kind: "computer" };
     }
     if (eventType === INBOUND_RECEIVED) {
       if (localDeliveryMode()) await handlers.onInboundEvent?.(parsed as Record<string, any>);

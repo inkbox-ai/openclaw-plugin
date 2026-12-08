@@ -141,6 +141,24 @@ describe("dispatchInbound", () => {
     expect(onA2A).toHaveBeenCalledWith(payload);
   });
 
+  it("routes computer events to onComputer, not a contact handler or onExternal", async () => {
+    const onComputer = vi.fn();
+    const onExternal = vi.fn();
+    const onMail = vi.fn();
+    const payload = {
+      id: "event-1",
+      event_type: "computer.failed",
+      data: { computer_id: "computer-1", identity_id: "identity-1", state: "failed", failure_category: "boot" },
+    };
+
+    const result = await dispatchInbound(payload, { onComputer, onExternal, onMail }, ["contact-allowed"]);
+
+    expect(result.kind).toBe("computer");
+    expect(onComputer).toHaveBeenCalledWith(payload);
+    expect(onExternal).not.toHaveBeenCalled();
+    expect(onMail).not.toHaveBeenCalled();
+  });
+
   it("routes flat call payload to onCall", async () => {
     const onCall = vi.fn().mockReturnValue({ action: "answer", clientWebsocketUrl: "wss://x" });
     const result = await dispatchInbound(callEvent(), { onCall });
