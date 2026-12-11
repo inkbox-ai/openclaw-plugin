@@ -21,7 +21,7 @@
     "test:watch": "vitest"
   },
   "dependencies": {
-    "@inkbox/sdk": ">=0.7.41 <1.0.0",
+    "@inkbox/sdk": ">=0.7.54 <1.0.0",
     "json5": "^2.2.3",
     "qrcode-terminal": "^0.12.0",
     "typebox": "^1.1.38",
@@ -103,7 +103,7 @@
   "packageManager": "pnpm@10.28.0",
   "pnpm": {
     "overrides": {
-      "@inkbox/sdk": "github:inkbox-ai/inkbox#dbcc15ccd2304e6104e6dd5286155d923698294e&path:/sdk/typescript"
+      "@inkbox/sdk": "github:inkbox-ai/inkbox#206d3e19a58bdf1a7a5e2dc74584e6f911322779&path:/sdk/typescript"
     }
   }
 }

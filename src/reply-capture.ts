@@ -36,6 +36,10 @@ export function trackNativeRunOutcome() {
     failureCode(): ModelFailureCode | undefined {
       return outcome.failed ? classifyModelFailure(outcome.error) : undefined;
     },
+    /** The error text the run failed with, for finding a refusal reason; never sent. */
+    error(): string | undefined {
+      return outcome.failed ? outcome.error : undefined;
+    },
     release(): void { outcomes.delete(outcome); },
   };
 }

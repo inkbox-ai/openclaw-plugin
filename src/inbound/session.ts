@@ -20,7 +20,7 @@ import { ensureNativeApprovalContext, nativeApprovalScope, resolveNativeApproval
 import { verifyNativeIMessageTarget } from "../imessage-threading.js";
 import { mentionsAgent, isLocalControl, sameAuthor, controlText, whatsappCommandText, isCompanionControl } from "./reply-policy.js";
 import { createInkboxTextReplyCapture, trackNativeRunOutcome } from "../reply-capture.js";
-import { classifyModelFailure, MODEL_FAILURE_REPLY, type ModelFailureCode } from "../model-failure.js";
+import { classifyModelFailure, modelFailureReply, type ModelFailureCode } from "../model-failure.js";
 import { beginSilentSendCapture } from "../silent-send-capture.js";
 import { isInkboxSilentReply, transformInkboxReplyPayload, withInkboxGroupSilenceDefault } from "../silent-reply.js";
 import { canonicalInkboxSessionOverride } from "../session-key.js";
@@ -2533,6 +2533,8 @@ async function dispatchInboundTurn(
     onCompletedSilently?: () => void;
     // Whether the native run ended in a classified provider refusal.
     runRefused?: () => boolean;
+    // The error text the native run failed with.
+    runError?: () => string | undefined;
     replyCapture?: ReturnType<typeof createInkboxTextReplyCapture>;
     deliveryOverride?: {
       deliver: (payload: unknown, info?: { kind?: string }) => Promise<{
@@ -2743,7 +2745,7 @@ async function dispatchInboundTurn(
       if (((payload as { isError?: unknown } | undefined)?.isError === true && classifyModelFailure(text)) || (refusalFinal && text.trim())) {
         if (refusalReplied) return { visibleReplySent: false };
         refusalReplied = true;
-        text = MODEL_FAILURE_REPLY;
+        text = modelFailureReply(text, opts.runError?.());
       }
       if (["email", "sms", "imessage"].includes(opts.turn.mode)) {
         const kind = ["tool", "block", "final"].includes(info?.kind ?? "")
@@ -6311,7 +6313,7 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
       // A proven final send must not resurrect earlier progress as a new reply.
       const texts = finals.length ? finals : blocks.filter((block) => !completedSilently || block.isError).map((block) => block.text);
       // A refused run's replies are the host's failure copy: the correspondent gets one apology instead.
-      return refused && texts.length ? [MODEL_FAILURE_REPLY] : texts;
+      return refused && texts.length ? [modelFailureReply(run.error(), ...texts)] : texts;
     },
     async deliverMedia(input, filePath, text) {
       const source = companionTurn(input).nativeSource;
@@ -6421,7 +6423,7 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
   async function dispatchOrdinary(eventId: unknown, input: Parameters<typeof dispatchInboundTurn>[0]): Promise<void> {
     const run = trackNativeRunOutcome();
     try {
-      await dispatchInboundTurn({ ...input, runRefused: () => run.failureCode() !== undefined,
+      await dispatchInboundTurn({ ...input, runRefused: () => run.failureCode() !== undefined, runError: () => run.error(),
         replyOptionsOverride: { ...input.replyOptionsOverride, onAgentRunStart: run.onAgentRunStart } });
     } finally { run.release(); }
     let outcome: ModelFailureCode | "uncertain" | undefined = run.failureCode();
