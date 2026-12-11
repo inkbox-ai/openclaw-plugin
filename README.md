@@ -468,6 +468,8 @@ After the gateway prints `[gateway] ready`, `[inkbox] tunnel open`, mail/text su
 | `imessageThreadedReplies` | no | `false` | Source-targeted native replies and durable follow-ups. |
 | `vault.keyEnvVar` | no | `INKBOX_OPENCLAW_VAULT_KEY` | Env var containing the vault unlock key. |
 
+To hide remote Inkbox tools, set `INKBOX_REMOTE_TOOLS_EXCLUDE` in the plugin's environment to a comma-separated list of tool names. `inkbox_remote_tools` leaves them out, and `inkbox_remote_call` and the contact compatibility tools refuse them. Unset or empty keeps the full catalog.
+
 ## Tools
 
 Claimed identities can discover and execute the current remote catalog with

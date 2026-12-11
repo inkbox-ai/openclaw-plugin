@@ -18,6 +18,7 @@ const aliases: Record<string, string> = {
 type Context = { sessionKey?: string; sessionId?: string; runId?: string; toolCallId?: string };
 type Catalog = { remote?: RemoteMcp; tools: RemoteTool[]; legacy?: boolean; identity: string };
 type Turn = { key: string; scope: string; runId?: string; retired: boolean; source?: NativeSource; catalog?: Promise<Catalog>; approvals: Map<string, string> };
+const excludedTools = () => new Set((process.env.INKBOX_REMOTE_TOOLS_EXCLUDE ?? "").split(",").map(name => name.trim()).filter(Boolean));
 const turnsKey = Symbol.for("inkbox.remote-tool-turns.v1");
 const sharedTurns = globalThis as typeof globalThis & { [turnsKey]?: Map<string, Turn> };
 // Native hooks and lazy tool factories can load separate plugin registrations.
@@ -100,7 +101,8 @@ export class RemoteTools {
       const identity = await this.runtime.getIdentity();
       if (turn.source) assertNativeSource(turn.source, identity.id);
       const remote = new RemoteMcp({ apiKey: client._apiKey, baseUrl: client._baseUrl, identity: identity.id, journalPath: join(this.home, "remote-calls", hash(context.sessionKey)) });
-      return { identity: identity.id, remote, tools: await remote.refresh({ signal }) };
+      const tools = await remote.refresh({ signal }); const excluded = excludedTools();
+      return { identity: identity.id, remote, tools: tools.filter(tool => !excluded.has(tool.name)) };
     })();
     const catalog = await turn.catalog; await this.validate(turn, context); return catalog;
   }
@@ -135,6 +137,7 @@ export class RemoteTools {
   private async call(local: string, name: string, args: Record<string, unknown>, original: Record<string, unknown>, id: string, context: Context, signal?: AbortSignal, options?: { operation: string; journal: string; submit(): Promise<void> }) {
     const turn = this.turn(context); const catalog = await this.catalog(turn, context, signal);
     if (!catalog.remote) throw new Error("Remote tools are unavailable until this identity is claimed.");
+    if (excludedTools().has(name)) throw new Error(`Inkbox tool ${name} is not available.`);
     const check = async () => {
       await this.validate(turn, context);
       if (turn.approvals.get(id) !== hash([local, original])) throw new Error("This native tool call has not been approved.");

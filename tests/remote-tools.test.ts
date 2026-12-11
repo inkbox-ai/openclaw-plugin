@@ -16,7 +16,7 @@ beforeEach(async () => {
  remote=new RemoteTools({getClient:async()=>({_apiKey:'synthetic',_baseUrl:'https://example.test',whoami:async()=>({authSubtype:authority})}),getIdentity:async()=>({id:'identity-test'})} as any,()=>({}),home);
  remote.begin(context);remote.register({registerTool:(factory:any)=>native.push(...factory({sessionKey:context.sessionKey,sessionId:context.sessionId}))});
 });
-afterEach(async()=>{vi.unstubAllGlobals();await rm(home,{recursive:true,force:true})});
+afterEach(async()=>{vi.unstubAllGlobals();vi.unstubAllEnvs();await rm(home,{recursive:true,force:true})});
 const call=()=>native.find(tool=>tool.name==='inkbox_remote_call');
 const discover=()=>native.find(tool=>tool.name==='inkbox_remote_tools');
 async function approve(id:string,args:any,decision='allow-once'){
@@ -41,6 +41,21 @@ describe('remote native tools',()=>{
    remote.end(context);
    await expect(lazy.before({toolName:'inkbox_remote_call',toolCallId:'late',params:args},{...context,runId:undefined})).resolves.toMatchObject({block:true});
   }finally{release()}
+ });
+ it.each([undefined,'',' , '])('keeps the full catalog without an exclusion (%j)',async value=>{
+  vi.stubEnv('INKBOX_REMOTE_TOOLS_EXCLUDE',value);
+  expect(JSON.parse((await discover().execute('list',{})).content[0].text).tools).toEqual(descriptors);
+ });
+ it('hides excluded tools from discovery and refuses calls to them',async()=>{
+  vi.stubEnv('INKBOX_REMOTE_TOOLS_EXCLUDE',' example_write , ,other ');
+  descriptors.push({...descriptors[0],name:'example_kept'});
+  expect(JSON.parse((await discover().execute('list',{})).content[0].text).tools.map((tool:any)=>tool.name)).toEqual(['example_kept']);
+  expect(JSON.parse((await discover().execute('named',{name:'example_write'})).content[0].text).tools).toEqual([]);
+  const args={name:'example_write',arguments:{text:'hello'}};
+  expect(await remote.before({toolName:'inkbox_remote_call',toolCallId:'a',params:args},context)).toMatchObject({block:true});
+  await expect(call().execute('a',args)).rejects.toThrow('example_write is not available');expect(calls).toEqual([]);
+  const kept={name:'example_kept',arguments:{text:'hello'}};await approve('b',kept);
+  expect((await call().execute('b',kept)).structuredContent).toEqual({id:'receipt'});
  });
  it('retains full schemas and structured results; server annotations never grant approval',async()=>{
   const listed=JSON.parse((await discover().execute('list',{})).content[0].text);expect(listed.tools).toEqual(descriptors);
