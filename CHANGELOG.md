@@ -13,7 +13,7 @@
 
 ### Fixed
 
-- Inbound calls answered on the call WebSocket now honor `allowedInboundContactIds`. When the allowlist is set, an inbound call is closed before it is answered unless the caller resolves to a listed contact, and a caller with no contact is not answered. Calls the agent places, and deployments without the allowlist, are unchanged.
+- Inbound calls answered on the call WebSocket now honor `allowedInboundContactIds`. When the allowlist is set, an inbound call is closed before it is answered unless the caller resolves to a listed contact, and a caller with no contact is not answered. Calls the agent places, and deployments without the allowlist, are unchanged. Thanks to Jay Joshi for the report that led to this fix.
 
 ## 0.2.29 (unreleased)
 
