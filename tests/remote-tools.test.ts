@@ -46,6 +46,22 @@ describe('remote native tools',()=>{
   vi.stubEnv('INKBOX_REMOTE_TOOLS_EXCLUDE',value);
   expect(JSON.parse((await discover().execute('list',{})).content[0].text).tools).toEqual(descriptors);
  });
+ it('lists the schedule tools directly in hosted mode and keys each write to its native call',async()=>{
+  const names=['inkbox_schedule_create','inkbox_schedules_list','inkbox_schedule_update','inkbox_schedule_delete'];
+  expect(native.filter(tool=>names.includes(tool.name))).toEqual([]);
+  vi.stubEnv('INKBOX_HOSTED_MODE','1');native=[];
+  remote.register({registerTool:(factory:any)=>native.push(...factory({sessionKey:context.sessionKey,sessionId:context.sessionId}))});
+  expect(native.filter(tool=>names.includes(tool.name)).map(tool=>tool.name)).toEqual(names);
+  descriptors.push({name:'inkbox_schedule_create',description:'create',inputSchema:{type:'object'},annotations:{readOnlyHint:false}});
+  const create=native.find(tool=>tool.name==='inkbox_schedule_create');
+  const args={name:'Digest',prompt:'Summarize',timing:{kind:'interval',seconds:3600}};
+  await expect(create.execute('s',args)).rejects.toThrow('not been approved');
+  const result=await remote.before({toolName:'inkbox_schedule_create',toolCallId:'s',params:args},context);result.requireApproval.onResolution('allow-once');
+  expect((await create.execute('s',args)).structuredContent).toEqual({id:'receipt'});
+  expect(calls.map(call=>call.name)).toEqual(['inkbox_schedule_create','inkbox_schedule_create']);
+  expect(calls[0].arguments).toMatchObject(args);expect(typeof calls[0].arguments.idempotency_key).toBe('string');
+  expect(calls[1].arguments).toEqual(calls[0].arguments);
+ });
  it('hides excluded tools from discovery and refuses calls to them',async()=>{
   vi.stubEnv('INKBOX_REMOTE_TOOLS_EXCLUDE',' example_write , ,other ');
   descriptors.push({...descriptors[0],name:'example_kept'});

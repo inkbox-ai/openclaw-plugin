@@ -15,6 +15,29 @@ const aliases: Record<string, string> = {
   inkbox_get_contact: "inkbox_contact_get", inkbox_create_contact: "inkbox_contact_create",
   inkbox_update_contact: "inkbox_contact_update", inkbox_delete_contact: "inkbox_contact_delete",
 };
+const revision = Type.Integer({ minimum: 0, description: "The schedule's `revision` from inkbox_schedules_list; a stale value is refused." });
+const timing = Type.Object({
+  kind: Type.Union([Type.Literal("once"), Type.Literal("interval"), Type.Literal("cron")], { description: "`once` runs at `at`; `interval` repeats every `seconds`; `cron` follows `expression`." }),
+  at: Type.Optional(Type.String({ description: "For `once`: ISO 8601 time with a UTC offset, such as 2027-01-15T09:00:00-05:00." })),
+  seconds: Type.Optional(Type.Integer({ minimum: 60, maximum: 31_536_000, description: "For `interval`: seconds between runs, at least 60." })),
+  expression: Type.Optional(Type.String({ minLength: 1, maxLength: 128, description: "For `cron`: five-field cron expression, such as `0 9 * * 1-5` for weekdays at 9:00." })),
+  timezone: Type.Optional(Type.String({ minLength: 1, maxLength: 64, description: "IANA time zone, such as America/New_York. Required for `cron`." })),
+});
+// Listed as ordinary tools for a hosted agent, so it can manage its schedules without a catalog lookup.
+const scheduleTools: Record<string, { label: string; description: string; parameters: unknown }> = {
+  inkbox_schedule_create: { label: "Create schedule", description: "Schedule a prompt for this agent to run once, on an interval, or on a cron expression.", parameters: Type.Object({
+    name: Type.String({ minLength: 1, maxLength: 200, description: "Short name shown in the schedule list." }),
+    prompt: Type.String({ minLength: 1, maxLength: 4096, description: "Instructions the agent runs each time." }),
+    timing, enabled: Type.Optional(Type.Boolean({ description: "Set false to create the schedule paused." })) }) },
+  inkbox_schedules_list: { label: "List schedules", description: "List this agent's schedules with their prompt, timing, next run and current revision.", parameters: Type.Object({
+    after: Type.Optional(Type.String({ description: "`next_cursor` from the previous page." })), limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })) }) },
+  inkbox_schedule_update: { label: "Update schedule", description: "Change a schedule's name, prompt or timing, or pause or resume it. Omitted fields keep their values.", parameters: Type.Object({
+    schedule_id: Type.String({ description: "Schedule id from inkbox_schedules_list." }), expected_revision: revision,
+    name: Type.Optional(Type.String({ minLength: 1, maxLength: 200 })), prompt: Type.Optional(Type.String({ minLength: 1, maxLength: 4096 })),
+    timing: Type.Optional(timing), enabled: Type.Optional(Type.Boolean({ description: "false pauses the schedule; true resumes it." })) }) },
+  inkbox_schedule_delete: { label: "Delete schedule", description: "Delete one of this agent's schedules.", parameters: Type.Object({
+    schedule_id: Type.String({ description: "Schedule id from inkbox_schedules_list." }), expected_revision: revision }) },
+};
 type Context = { sessionKey?: string; sessionId?: string; runId?: string; toolCallId?: string };
 type Catalog = { remote?: RemoteMcp; tools: RemoteTool[]; legacy?: boolean; identity: string };
 type Turn = { key: string; scope: string; runId?: string; retired: boolean; source?: NativeSource; catalog?: Promise<Catalog>; approvals: Map<string, string> };
@@ -108,7 +131,7 @@ export class RemoteTools {
   }
   async before(event: { toolName: string; toolCallId?: string; params: Record<string, any> }, context: Context): Promise<any> {
     const managed = context.sessionKey ? policies.get(context.sessionKey) : undefined;
-    const remoteCall = event.toolName === "inkbox_remote_call" || event.toolName === "inkbox_reply_current" || Boolean(aliases[event.toolName]);
+    const remoteCall = event.toolName === "inkbox_remote_call" || event.toolName === "inkbox_reply_current" || Boolean(aliases[event.toolName]) || Boolean(scheduleTools[event.toolName]);
     if (!remoteCall && !managed) return;
     if (event.toolName === "inkbox_remote_tools") return;
     try {
@@ -116,7 +139,7 @@ export class RemoteTools {
       if (remoteCall) {
         const catalog = await this.catalog(turn, context);
         if (catalog.legacy && !managed) return;
-        const name = event.toolName === "inkbox_reply_current" ? turn.source?.replyChannel === "email" ? "inkbox_email_reply" : turn.source?.replyChannel === "sms" ? "inkbox_text_send" : undefined : aliases[event.toolName] ?? event.params.name;
+        const name = event.toolName === "inkbox_reply_current" ? turn.source?.replyChannel === "email" ? "inkbox_email_reply" : turn.source?.replyChannel === "sms" ? "inkbox_text_send" : undefined : aliases[event.toolName] ?? (scheduleTools[event.toolName] ? event.toolName : event.params.name);
         if (!catalog.legacy && !catalog.tools.some(tool => tool.name === name)) throw new Error("The tool is unavailable in this catalog generation.");
       }
       const id = event.toolCallId ?? context.toolCallId;
@@ -177,6 +200,13 @@ export class RemoteTools {
         if (!catalog.remote || !turn.source) throw new Error("No admitted reply source is active.");
         return terminalReply(catalog.remote, this.runtime, turn.source, args.text, () => this.validate(turn, context), (name, values, operation, journal, submit) => this.call("inkbox_reply_current", name, values, args, id, context, signal, { operation, journal, submit }), this.home);
       } },
-    ], { names: ["inkbox_remote_tools", "inkbox_remote_call", "inkbox_reply_current"] });
+      ...(process.env.INKBOX_HOSTED_MODE !== "1" ? [] : Object.entries(scheduleTools).map(([name, definition]) => ({ name, ...definition,
+        execute: (id: string, args: Record<string, unknown>, signal?: AbortSignal) => {
+          const values = Object.fromEntries(Object.entries(args).filter(([, value]) => value !== undefined));
+          // A retried native call reuses its key, so a write lands once.
+          if (name !== "inkbox_schedules_list") values.idempotency_key = hash([context.sessionId, id, name]);
+          return this.call(name, name, values, args, id, context, signal);
+        } }))),
+    ], { names: ["inkbox_remote_tools", "inkbox_remote_call", "inkbox_reply_current", ...Object.keys(scheduleTools)] });
   }
 }
