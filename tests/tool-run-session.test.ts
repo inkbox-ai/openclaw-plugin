@@ -9,7 +9,7 @@ vi.mock("../src/hosted-call-registry.js", () => ({
   settleHostedSmsAttempt: journalMock.settle,
 }));
 
-import { bindToolRunSession, releaseToolRunSession, routedToolContext } from "../src/tool-run-session.js";
+import { bindToolRunSession, releaseToolRunSession, routedToolContext, routedToolExecutionContext } from "../src/tool-run-session.js";
 import {
   beginHostedSmsToolCapture,
   bindHostedSmsCaptureToRun,
@@ -39,6 +39,24 @@ describe("tool run session keys", () => {
     expect(routedToolContext(policy).sessionKey).toBe(routed.sessionKey);
     releaseToolRunSession(routed);
     expect(routedToolContext(policy)).toBe(policy);
+  });
+
+  it("rejects conflicting or ambiguous tool routes and forgets them when the run ends", () => {
+    const factory = { sessionKey: policy.sessionKey, sessionId: policy.sessionId };
+    const other = { ...routed, runId: "other" };
+    bindToolRunSession(routed);
+    bindToolRunSession(other);
+    try {
+      routedToolContext(policy);
+      expect(routedToolExecutionContext(factory, policy.toolCallId)).toEqual(routed);
+      expect(() => routedToolContext({ ...policy, sessionKey: "different" })).toThrow("Conflicting");
+      routedToolContext({ ...policy, runId: other.runId });
+      expect(() => routedToolExecutionContext(factory, policy.toolCallId)).toThrow("Ambiguous");
+    } finally {
+      releaseToolRunSession(routed);
+      releaseToolRunSession(other);
+    }
+    expect(routedToolExecutionContext(factory, policy.toolCallId)).toBe(factory);
   });
 
   it("settles a hosted SMS sent through a policy-keyed nested tool call", async () => {

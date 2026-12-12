@@ -1,6 +1,6 @@
 {
   "id": "inkbox",
-  "version": "0.2.29",
+  "version": "0.2.30",
   "name": "Inkbox",
   "description": "Adds Inkbox messaging and A2A tools (email, SMS, iMessage, WhatsApp, voice) to OpenClaw",
   "contracts": {
@@ -87,7 +87,11 @@
       "inkbox_place_call",
       "inkbox_remote_tools",
       "inkbox_remote_call",
-      "inkbox_reply_current"
+      "inkbox_reply_current",
+      "inkbox_schedule_create",
+      "inkbox_schedules_list",
+      "inkbox_schedule_update",
+      "inkbox_schedule_delete"
     ]
   },
   "skills": ["./skills"],

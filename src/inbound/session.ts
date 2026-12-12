@@ -1,4 +1,4 @@
-import { dispatchInbound } from "./dispatch.js";
+import { anyInboundContactAllowed, dispatchInbound, resolveRemoteContactIds } from "./dispatch.js";
 import { VoiceNoteInbox, VoiceNoteNotAdmitted, pollVoiceNote, voiceNoteContext } from "../voice-notes.js";
 import { whatsappGroup, validWhatsAppGroup, validWhatsAppCompanion } from "../whatsapp-groups.js";
 import { checkOutboundRecipients } from "../allowlist.js";
@@ -20,7 +20,7 @@ import { ensureNativeApprovalContext, nativeApprovalScope, resolveNativeApproval
 import { verifyNativeIMessageTarget } from "../imessage-threading.js";
 import { mentionsAgent, isLocalControl, sameAuthor, controlText, whatsappCommandText, isCompanionControl } from "./reply-policy.js";
 import { createInkboxTextReplyCapture, trackNativeRunOutcome } from "../reply-capture.js";
-import { classifyModelFailure, MODEL_FAILURE_REPLY, type ModelFailureCode } from "../model-failure.js";
+import { classifyModelFailure, modelFailureReply, type ModelFailureCode } from "../model-failure.js";
 import { beginSilentSendCapture } from "../silent-send-capture.js";
 import { isInkboxSilentReply, transformInkboxReplyPayload, withInkboxGroupSilenceDefault } from "../silent-reply.js";
 import { canonicalInkboxSessionOverride } from "../session-key.js";
@@ -2533,6 +2533,8 @@ async function dispatchInboundTurn(
     onCompletedSilently?: () => void;
     // Whether the native run ended in a classified provider refusal.
     runRefused?: () => boolean;
+    // The error text the native run failed with.
+    runError?: () => string | undefined;
     replyCapture?: ReturnType<typeof createInkboxTextReplyCapture>;
     deliveryOverride?: {
       deliver: (payload: unknown, info?: { kind?: string }) => Promise<{
@@ -2743,7 +2745,7 @@ async function dispatchInboundTurn(
       if (((payload as { isError?: unknown } | undefined)?.isError === true && classifyModelFailure(text)) || (refusalFinal && text.trim())) {
         if (refusalReplied) return { visibleReplySent: false };
         refusalReplied = true;
-        text = MODEL_FAILURE_REPLY;
+        text = modelFailureReply(text, opts.runError?.());
       }
       if (["email", "sms", "imessage"].includes(opts.turn.mode)) {
         const kind = ["tool", "block", "final"].includes(info?.kind ?? "")
@@ -5419,6 +5421,7 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
             replyIntentCommitted: context.replyIntentCommitted,
             replyIntentAttempted: (await readA2ARegistry())[key]?.replyIntentFenced,
             beforeFail: context.beforeReplyIntent,
+            text: replyCapture.refusalReply(),
           });
           if (outcome === "finalized") await writeA2ARegistry(key, data, "finalized");
         } catch (settlementError) {
@@ -6311,7 +6314,7 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
       // A proven final send must not resurrect earlier progress as a new reply.
       const texts = finals.length ? finals : blocks.filter((block) => !completedSilently || block.isError).map((block) => block.text);
       // A refused run's replies are the host's failure copy: the correspondent gets one apology instead.
-      return refused && texts.length ? [MODEL_FAILURE_REPLY] : texts;
+      return refused && texts.length ? [modelFailureReply(run.error(), ...texts)] : texts;
     },
     async deliverMedia(input, filePath, text) {
       const source = companionTurn(input).nativeSource;
@@ -6421,7 +6424,7 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
   async function dispatchOrdinary(eventId: unknown, input: Parameters<typeof dispatchInboundTurn>[0]): Promise<void> {
     const run = trackNativeRunOutcome();
     try {
-      await dispatchInboundTurn({ ...input, runRefused: () => run.failureCode() !== undefined,
+      await dispatchInboundTurn({ ...input, runRefused: () => run.failureCode() !== undefined, runError: () => run.error(),
         replyOptionsOverride: { ...input.replyOptionsOverride, onAgentRunStart: run.onAgentRunStart } });
     } finally { run.release(); }
     let outcome: ModelFailureCode | "uncertain" | undefined = run.failureCode();
@@ -6753,6 +6756,16 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
       return;
     }
     const meta = await resolveCallMeta(opts, ws, callMetaById);
+    if (meta.direction !== "outbound" && !meta.outboundContext) {
+      const context = parseCallContext(headerValue(ws.headers, "x-call-context"));
+      const contactIds = [meta.contact?.id, ...resolveRemoteContactIds(context, "call")]
+        .filter((id): id is string => typeof id === "string" && id.length > 0);
+      if (!anyInboundContactAllowed(contactIds, opts.account.config.allowedInboundContactIds)) {
+        opts.logger?.info?.(`Inkbox call WebSocket closed: call_id=${meta.callId} caller is not in allowedInboundContactIds`);
+        await ws.close(1008, "caller not permitted");
+        return;
+      }
+    }
     const active = createActiveCall(meta, ws);
 
     if (!isVoiceRealtimeExplicitlyDisabled(opts.account)) {

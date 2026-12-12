@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { classifyModelFailure } from "../src/model-failure.js";
+import { MODEL_REFUSAL_REPLIES } from "@inkbox/sdk";
+import { classifyModelFailure, MODEL_FAILURE_REPLY, modelFailureReply } from "../src/model-failure.js";
 import { recordInkboxReplyLifecycle, trackNativeRunOutcome } from "../src/reply-capture.js";
 
 describe("classifyModelFailure", () => {
@@ -16,6 +17,9 @@ describe("classifyModelFailure", () => {
     ["⚠️ Selected model is at capacity. Try a different model, or wait and retry.", "model_unavailable"],
     ["LLM request failed: network connection was interrupted.", "model_unavailable"],
     ["HTTP 503: upstream connect error", "model_unavailable"],
+    ["model key invalid: customer_model_key_rejected", "model_auth_failed"],
+    ['HTTP 429: {"error":{"reason":"model_capacity_reserved"}}', "model_quota_exceeded"],
+    ["payment required: customer_credits_exhausted", "model_quota_exceeded"],
   ])("classifies %s", (error, code) => {
     expect(classifyModelFailure(error)).toBe(code);
   });
@@ -47,5 +51,13 @@ describe("trackNativeRunOutcome", () => {
     } finally {
       run.release();
     }
+  });
+});
+
+describe("modelFailureReply", () => {
+  it("uses the first text naming a refusal reason, else the generic apology", () => {
+    expect(modelFailureReply("⚠️ Agent failed before reply", "HTTP 402: payment required: spending_limit_reached"))
+      .toBe(MODEL_REFUSAL_REPLIES.spending_limit_reached);
+    expect(modelFailureReply("HTTP 429: Rate limit reached", undefined)).toBe(MODEL_FAILURE_REPLY);
   });
 });

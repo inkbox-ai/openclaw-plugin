@@ -1,3 +1,4 @@
+import { MODEL_REFUSAL_REPLIES } from "@inkbox/sdk";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -27,9 +28,15 @@ const hostedRegistryMock = vi.hoisted(() => ({
   writes: [] as any[],
 }));
 
-vi.mock("@inkbox/sdk", () => ({
-  verifyWebhook: vi.fn(() => true),
-}));
+vi.mock("@inkbox/sdk", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@inkbox/sdk")>();
+  return {
+    verifyWebhook: vi.fn(() => true),
+    MODEL_REFUSAL_REPLIES: actual.MODEL_REFUSAL_REPLIES,
+    modelRefusalReason: actual.modelRefusalReason,
+    modelRefusalReply: actual.modelRefusalReply,
+  };
+});
 
 vi.mock("../../src/a2a-registry.js", () => ({
   readA2ARegistry: vi.fn(async () => a2aRegistryMock.entries),
@@ -1592,6 +1599,63 @@ describe("createInkboxSessionBridge", () => {
     expect(a2aReply.mock.calls.some(([, reply]) => reply.intent === "complete")).toBe(false);
     expect(JSON.stringify(warn.mock.calls)).not.toContain("private model failure text");
     expect(channelRuntime.inbound.dispatchReply).toHaveBeenCalledOnce();
+  });
+
+  const a2aRefusals = {
+    included_credits_unavailable: [402, "payment required"],
+    included_credits_exhausted: [402, "payment required"],
+    spending_limit_reached: [402, "payment required"],
+    model_capacity_reserved: [429, "model capacity reserved"],
+    customer_model_key_rejected: [401, "model key invalid"],
+    customer_credits_exhausted: [402, "payment required"],
+  } as const;
+
+  async function failedA2ARun(runError: string, payloadText: string) {
+    const { runtime, a2aReply } = createRuntime();
+    const channelRuntime = createChannelRuntime("unused", (params) => {
+      recordInkboxReplyLifecycle({
+        runId: `run-${params.ctxPayload.message.messageIdFull}`, stream: "lifecycle", data: { phase: "error", error: runError },
+      });
+      params.dispatcherOptions.transformReplyPayload({ text: payloadText, isError: true });
+    });
+    const bridge = createInkboxSessionBridge({
+      cfg: {},
+      account: { accountId: "default", config: { identity: "smoke-agent" } } as any,
+      runtime: runtime as any,
+      channelRuntime,
+      logger: { warn: vi.fn() },
+    });
+    await bridge.handlers.onA2A?.({
+      id: "event-refused", event_type: "a2a.task.created",
+      data: {
+        task_id: "task-refused", context_id: "context-refused", message_id: "message-refused",
+        caller: { handle: "caller" }, parts: [{ text: "Complete this task." }],
+      },
+    });
+    await vi.waitFor(() => expect(a2aRegistryMock.entries["task-refused:message-refused"]?.state).toBe("finalized"));
+    return a2aReply.mock.calls.filter(([, reply]) => reply.intent === "fail").map(([, reply]) => reply);
+  }
+
+  it.each(Object.keys(a2aRefusals) as (keyof typeof a2aRefusals)[])(
+    "fails a refused A2A task with the Inkbox reply for %s",
+    async (reason) => {
+      const [status, label] = a2aRefusals[reason];
+      const body = JSON.stringify({ error: { code: label.replaceAll(" ", "_"), reason, message: `${label}: ${reason}` } });
+      const fromRun = await failedA2ARun(`HTTP ${status}: ${body}`, "⚠️ API provider returned a billing error.");
+      expect(fromRun).toEqual([{ intent: "fail", text: MODEL_REFUSAL_REPLIES[reason] }]);
+    },
+  );
+
+  it("fails a refused A2A task with the Inkbox reply named only in the host's error reply", async () => {
+    const fails = await failedA2ARun("", "⚠️ Agent failed before reply: payment required: customer_credits_exhausted");
+    expect(fails).toEqual([{ intent: "fail", text: MODEL_REFUSAL_REPLIES.customer_credits_exhausted }]);
+  });
+
+  it("keeps the generic A2A failure reason for a rate limit", async () => {
+    const fails = await failedA2ARun("HTTP 429: Rate limit reached", "⚠️ API rate limit reached. Please try again later.");
+    expect(fails).toEqual([
+      { intent: "fail", text: "The worker could not finish this task because its execution failed." },
+    ]);
   });
 
   it.each([
@@ -7406,4 +7470,138 @@ describe("createIMessageTypingPulse", () => {
     await vi.advanceTimersByTimeAsync(IMESSAGE_TYPING_REFRESH_MS * 2);
     expect(sendIMessageTyping).toHaveBeenCalledTimes(countAtCap);
   });
+});
+
+describe("call WebSocket inbound contact allowlist", () => {
+  beforeEach(() => {
+    realtimeMock.available = true;
+    realtimeMock.sessions = [];
+    realtimeMock.toolCallOnAudio = false;
+    realtimeMock.resolveCalls = [];
+    realtimeMock.connectError = undefined;
+    realtimeMock.onSubmitToolResult = undefined;
+  });
+
+  const stacks = {
+    inkbox_tts_stt: { voiceRealtime: { enabled: false } },
+    openai_realtime: { voiceRealtime: { enabled: true, provider: "openai" } },
+  };
+
+  function callBridge(config: Record<string, unknown>, contacts: unknown[]) {
+    const runtime = createContactRuntime({ lookup: vi.fn(async () => contacts) });
+    const channelRuntime = createChannelRuntime();
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const bridge = createInkboxSessionBridge({
+      cfg: {},
+      account: { accountId: "default", config: { identity: "smoke-agent", ...config } } as any,
+      runtime: runtime as any,
+      channelRuntime,
+      logger: logger as any,
+    });
+    return { bridge, channelRuntime, logger };
+  }
+
+  function callSocket(url?: string, context?: Record<string, unknown>) {
+    const ws = new FakeInkboxWebSocket(
+      [JSON.stringify({ event: "start", stream_id: "stream-1" }), JSON.stringify({ event: "stop" })],
+      url,
+    );
+    if (context) ws.headers.set("x-call-context", JSON.stringify(context));
+    return ws;
+  }
+
+  function expectRejected(
+    ws: FakeInkboxWebSocket,
+    channelRuntime: ReturnType<typeof createChannelRuntime>,
+    bridge: ReturnType<typeof createInkboxSessionBridge>,
+  ) {
+    expect(ws.close).toHaveBeenCalledWith(1008, "caller not permitted");
+    expect(ws.accept).not.toHaveBeenCalled();
+    expect(ws.sent).toEqual([]);
+    expect(channelRuntime.inbound.dispatchReply).not.toHaveBeenCalled();
+    expect(realtimeMock.sessions).toEqual([]);
+    expect(bridge.activeCalls.size).toBe(0);
+  }
+
+  it.each(Object.keys(stacks) as (keyof typeof stacks)[])(
+    "closes an inbound call from a contact outside allowedInboundContactIds (%s)",
+    async (stack) => {
+      const { bridge, channelRuntime, logger } = callBridge(
+        { ...stacks[stack], allowedInboundContactIds: ["allowed-contact"] },
+        [{ id: "other-contact", preferredName: "Other" }],
+      );
+      const ws = callSocket();
+      await bridge.wsHandler(ws as any);
+      expectRejected(ws, channelRuntime, bridge);
+      expect(logger.info).toHaveBeenCalledWith(expect.stringContaining("call_id=call-1"));
+    },
+  );
+
+  it.each(Object.keys(stacks) as (keyof typeof stacks)[])(
+    "closes an inbound call from a caller with no contact (%s)",
+    async (stack) => {
+      const { bridge, channelRuntime } = callBridge(
+        { ...stacks[stack], allowedInboundContactIds: ["allowed-contact"] },
+        [],
+      );
+      const ws = callSocket();
+      await bridge.wsHandler(ws as any);
+      expectRejected(ws, channelRuntime, bridge);
+    },
+  );
+
+  it("answers an inbound call from an allowed contact", async () => {
+    const { bridge } = callBridge(
+      { ...stacks.inkbox_tts_stt, allowedInboundContactIds: ["allowed-contact"] },
+      [{ id: "allowed-contact", preferredName: "Allowed" }],
+    );
+    const ws = callSocket();
+    await bridge.wsHandler(ws as any);
+    expect(ws.accept).toHaveBeenCalledOnce();
+    expect(ws.close).not.toHaveBeenCalledWith(1008, "caller not permitted");
+  });
+
+  it("answers an inbound call whose signed call context names an allowed contact", async () => {
+    const { bridge } = callBridge(
+      { ...stacks.inkbox_tts_stt, allowedInboundContactIds: ["allowed-contact"] },
+      [],
+    );
+    const ws = callSocket(undefined, {
+      call_id: "call-1",
+      direction: "inbound",
+      remote_phone_number: "+15551234567",
+      contacts: [{ id: "allowed-contact" }],
+    });
+    await bridge.wsHandler(ws as any);
+    expect(ws.accept).toHaveBeenCalledOnce();
+  });
+
+  it("answers an outbound call the agent placed even when the contact is not allowed", async () => {
+    const { bridge } = callBridge(
+      { ...stacks.openai_realtime, allowedInboundContactIds: ["allowed-contact"] },
+      [{ id: "other-contact", preferredName: "Other" }],
+    );
+    const context = registerOutboundCallContext({
+      toNumber: "+15551234567",
+      purpose: "the project launch checklist",
+    })!;
+    const ws = callSocket(
+      decorateCallWebsocketUrlWithContext("wss://example.com/inkbox/phone/media/ws?call_id=call-out", context),
+    );
+    await bridge.wsHandler(ws as any);
+    expect(ws.close).not.toHaveBeenCalledWith(1008, "caller not permitted");
+    expect(realtimeMock.sessions).toHaveLength(1);
+  });
+
+  it.each(Object.keys(stacks) as (keyof typeof stacks)[])(
+    "answers any inbound caller when no allowlist is configured (%s)",
+    async (stack) => {
+      const { bridge } = callBridge(stacks[stack], []);
+      const ws = callSocket();
+      await bridge.wsHandler(ws as any);
+      expect(ws.close).not.toHaveBeenCalledWith(1008, "caller not permitted");
+      if (stack === "openai_realtime") expect(realtimeMock.sessions).toHaveLength(1);
+      else expect(ws.accept).toHaveBeenCalledOnce();
+    },
+  );
 });

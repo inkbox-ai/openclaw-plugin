@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.2.30 (unreleased)
+
+### Added
+
+- Add `INKBOX_REMOTE_TOOLS_EXCLUDE`, a comma-separated list of remote Inkbox tool names to hide. `inkbox_remote_tools` leaves listed tools out, and `inkbox_remote_call` and the contact compatibility tools refuse them. Unset or empty keeps the full catalog.
+- When `INKBOX_HOSTED_MODE=1`, list `inkbox_schedule_create`, `inkbox_schedules_list`, `inkbox_schedule_update` and `inkbox_schedule_delete` as tools, so the agent can manage its own schedules without looking them up through `inkbox_remote_tools`.
+- When `INKBOX_HOSTED_MODE=1`, Inkbox tools in a run started by an inbound message or event run without asking, since no one can answer an approval prompt there. Runs under a chat tool policy keep that policy, including Ask.
+
+### Changed
+
+- When Inkbox refuses a model call for an account reason (`included_credits_unavailable`, `included_credits_exhausted`, `spending_limit_reached`, `model_capacity_reserved`, `customer_model_key_rejected` or `customer_credits_exhausted`), the correspondent gets the matching message from the Inkbox SDK, saying the agent can't reply and what its owner needs to do, instead of the generic apology. This applies to plain and Companion turns. These refusals now settle as `model_auth_failed` for a rejected key and `model_quota_exceeded` for every other reason. Other model failures keep the generic apology, and error text is never sent.
+- An inbound A2A task whose model call Inkbox refused for one of those account reasons fails with the matching SDK message instead of the generic reason. Other failures keep the generic reason.
+- Require Inkbox SDK 0.7.54.
+
+### Fixed
+
+- A remote iMessage send with `conversation_id` reaches the conversation's members, not `recipient`, so it is refused while `allowedRecipients` is set, like other sends whose recipients cannot be checked.
+- Inbound calls answered on the call WebSocket now honor `allowedInboundContactIds`. When the allowlist is set, an inbound call is closed before it is answered unless the caller resolves to a listed contact, and a caller with no contact is not answered. Calls the agent places, and deployments without the allowlist, are unchanged. Thanks to Jay Joshi for the report that led to this fix.
+
 ## 0.2.29 (unreleased)
 
 - Handle `computer.created`, `computer.started`, `computer.stopped`, `computer.paused`, `computer.resumed`, `computer.failed` and `computer.deleted` events, delivered by a webhook subscription or as a hosted agent trigger. Each computer has its own session, keyed on `data.computer_id`, so repeat events for one computer share history and never join a contact's conversation. The turn names the event, computer ID, state and failure category; the agent's text reply is not sent anywhere. Webhook subscriptions are unchanged. A redelivered computer event with the same `id` is not run again.

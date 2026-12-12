@@ -3,6 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RemoteTools, bindManagedToolPolicy } from "../src/remote-tools.js";
+import { bindToolRunSession, releaseToolRunSession, routedToolContext } from "../src/tool-run-session.js";
 import { bindNativeSource } from "../src/native-source.js";
 
 let home: string, calls: any[], descriptors: any[], remote: RemoteTools, native: any[], context: any, authority: string;
@@ -16,7 +17,7 @@ beforeEach(async () => {
  remote=new RemoteTools({getClient:async()=>({_apiKey:'synthetic',_baseUrl:'https://example.test',whoami:async()=>({authSubtype:authority})}),getIdentity:async()=>({id:'identity-test'})} as any,()=>({}),home);
  remote.begin(context);remote.register({registerTool:(factory:any)=>native.push(...factory({sessionKey:context.sessionKey,sessionId:context.sessionId}))});
 });
-afterEach(async()=>{vi.unstubAllGlobals();await rm(home,{recursive:true,force:true})});
+afterEach(async()=>{vi.unstubAllGlobals();vi.unstubAllEnvs();await rm(home,{recursive:true,force:true})});
 const call=()=>native.find(tool=>tool.name==='inkbox_remote_call');
 const discover=()=>native.find(tool=>tool.name==='inkbox_remote_tools');
 async function approve(id:string,args:any,decision='allow-once'){
@@ -41,6 +42,74 @@ describe('remote native tools',()=>{
    remote.end(context);
    await expect(lazy.before({toolName:'inkbox_remote_call',toolCallId:'late',params:args},{...context,runId:undefined})).resolves.toMatchObject({block:true});
   }finally{release()}
+ });
+ it.each([undefined,'',' , '])('keeps the full catalog without an exclusion (%j)',async value=>{
+  vi.stubEnv('INKBOX_REMOTE_TOOLS_EXCLUDE',value);
+  expect(JSON.parse((await discover().execute('list',{})).content[0].text).tools).toEqual(descriptors);
+ });
+ it('keeps browser Ask for hosted remote tools under a managed Ask policy',async()=>{
+  vi.stubEnv('INKBOX_HOSTED_MODE','1');
+  const args={name:'example_write',arguments:{text:'hello'}};
+  const release=bindManagedToolPolicy(context.sessionKey,{mode:'ask',runId:context.runId,validate:async()=>{},ask:async()=>false});
+  try { expect(await remote.before({toolName:'inkbox_remote_call',toolCallId:'ask',params:args},context)).toMatchObject({block:true,blockReason:'Tool execution was denied.'}); }
+  finally { release(); }
+  await expect(call().execute('ask',args)).rejects.toThrow('not been approved');expect(calls).toEqual([]);
+ });
+ it('lists the schedule tools directly in hosted mode and sends only declared arguments',async()=>{
+  const names=['inkbox_schedule_create','inkbox_schedules_list','inkbox_schedule_update','inkbox_schedule_delete'];
+  expect(native.filter(tool=>names.includes(tool.name))).toEqual([]);
+  vi.stubEnv('INKBOX_HOSTED_MODE','1');native=[];
+  remote.register({registerTool:(factory:any)=>native.push(...factory({sessionKey:context.sessionKey,sessionId:context.sessionId}))});
+  expect(native.filter(tool=>names.includes(tool.name)).map(tool=>tool.name)).toEqual(names);
+  descriptors.push({name:'inkbox_schedule_create',description:'create',inputSchema:{type:'object',properties:{name:{type:'string'},prompt:{type:'string'},timing:{type:'object'}},required:['name','prompt','timing'],additionalProperties:false},annotations:{readOnlyHint:false}});
+  const create=native.find(tool=>tool.name==='inkbox_schedule_create');
+  const args={name:'Digest',prompt:'Summarize',timing:{kind:'interval',seconds:3600}};
+  await expect(create.execute('s',args)).rejects.toThrow('not been approved');
+  // A hosted run started by an inbound event has no one to ask, so the call is approved.
+  expect(await remote.before({toolName:'inkbox_schedule_create',toolCallId:'s',params:args},context)).toBeUndefined();
+  expect((await create.execute('s',args)).structuredContent).toEqual({id:'receipt'});
+  expect(calls.map(call=>call.name)).toEqual(['inkbox_schedule_create','inkbox_schedule_create']);
+  expect(calls[0].arguments).toEqual(args);expect(calls[1].requestState).toBe('durable-operation');
+  expect(calls[1].arguments).toEqual(calls[0].arguments);
+ });
+ it('executes an approved inbound schedule only for its bound policy key, session and call',async()=>{
+  vi.stubEnv('INKBOX_HOSTED_MODE','1');
+  descriptors.push({...descriptors[0],name:'inkbox_schedule_create',annotations:{readOnlyHint:false}});
+  const policy={sessionKey:'agent:main:inkbox:direct:peer',sessionId:context.sessionId};
+  const schedule=(factoryContext:typeof policy)=>{
+   let create:any;
+   remote.register({registerTool:(factory:any)=>{create=factory(factoryContext).find((tool:any)=>tool.name==='inkbox_schedule_create')}});
+   return create;
+  };
+  const args={text:'remind me'};
+  const hook={...policy,runId:context.runId,toolCallId:'schedule'};
+  const event={toolName:'inkbox_schedule_create',toolCallId:hook.toolCallId,params:args};
+  bindToolRunSession(context);
+  const release=bindManagedToolPolicy(context.sessionKey,{mode:'ask',runId:context.runId,validate:async()=>{},ask:async()=>false});
+  try{
+   expect(await remote.before(event,routedToolContext(hook))).toMatchObject({block:true});
+   await expect(schedule(policy).execute('schedule',args)).rejects.toThrow('not been approved');
+   release();
+   expect(await remote.before(event,routedToolContext(hook))).toBeUndefined();
+   await expect(schedule({...policy,sessionId:'other'}).execute('schedule',args)).rejects.toThrow('not been approved');
+   await expect(schedule({...policy,sessionKey:'other'}).execute('schedule',args)).rejects.toThrow('not been approved');
+   await expect(schedule(policy).execute('other',args)).rejects.toThrow('not been approved');
+   expect(calls).toEqual([]);
+   expect((await schedule(policy).execute('schedule',args)).structuredContent).toEqual({id:'receipt'});
+   releaseToolRunSession(context);remote.end(context);
+   await expect(schedule(policy).execute('schedule',args)).rejects.toThrow('not been approved');
+  }finally{release();releaseToolRunSession(context)}
+ });
+ it('hides excluded tools from discovery and refuses calls to them',async()=>{
+  vi.stubEnv('INKBOX_REMOTE_TOOLS_EXCLUDE',' example_write , ,other ');
+  descriptors.push({...descriptors[0],name:'example_kept'});
+  expect(JSON.parse((await discover().execute('list',{})).content[0].text).tools.map((tool:any)=>tool.name)).toEqual(['example_kept']);
+  expect(JSON.parse((await discover().execute('named',{name:'example_write'})).content[0].text).tools).toEqual([]);
+  const args={name:'example_write',arguments:{text:'hello'}};
+  expect(await remote.before({toolName:'inkbox_remote_call',toolCallId:'a',params:args},context)).toMatchObject({block:true});
+  await expect(call().execute('a',args)).rejects.toThrow('example_write is not available');expect(calls).toEqual([]);
+  const kept={name:'example_kept',arguments:{text:'hello'}};await approve('b',kept);
+  expect((await call().execute('b',kept)).structuredContent).toEqual({id:'receipt'});
  });
  it('retains full schemas and structured results; server annotations never grant approval',async()=>{
   const listed=JSON.parse((await discover().execute('list',{})).content[0].text);expect(listed.tools).toEqual(descriptors);
@@ -145,6 +214,19 @@ it('enforces configured email recipients against the canonical remote arguments'
  await approve('allowed',allowed);await call().execute('allowed',allowed);expect(calls).toHaveLength(2);
  const blocked={...allowed,arguments:{...allowed.arguments,recipients:{to:['allowed@example.test'],cc:['blocked@example.test'],bcc:[]}}};
  await approve('blocked',blocked);await expect(call().execute('blocked',blocked)).rejects.toThrow();expect(calls).toHaveLength(2);
+});
+it('refuses a conversation send while an outbound allowlist is set, since it ignores the recipient',async()=>{
+ remote.end(context);native=[];
+ remote=new RemoteTools({getClient:async()=>({_apiKey:'synthetic',_baseUrl:'https://example.test',whoami:async()=>({authSubtype:authority})}),getIdentity:async()=>({id:'identity-test'})} as any,()=>({allowedRecipients:['+15550000001']}),home);
+ remote.begin(context);remote.register({registerTool:(factory:any)=>native.push(...factory({sessionKey:context.sessionKey,sessionId:context.sessionId}))});
+ descriptors=[{name:'inkbox_imessage_send',inputSchema:{type:'object'}},{name:'inkbox_whatsapp_send',inputSchema:{type:'object'}}];
+ const direct={name:'inkbox_imessage_send',arguments:{recipient:'+15550000001',text:'Hello'}};
+ await approve('direct',direct);await call().execute('direct',direct);expect(calls).toHaveLength(2);
+ for (const [id,name] of [['imessage-conversation','inkbox_imessage_send'],['whatsapp-conversation','inkbox_whatsapp_send']] as const) {
+  const conversation={name,arguments:{conversation_id:'conversation-1',recipient:'+15550000001',text:'Hello'}};
+  await approve(id,conversation);await expect(call().execute(id,conversation)).rejects.toThrow('cannot enforce');
+ }
+ expect(calls).toHaveLength(2);
 });
 it('applies managed Ask to legacy contact tools before local execution',async()=>{
  authority='api_key.admin_scoped';const ask=vi.fn(async()=>false);

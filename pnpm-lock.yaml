@@ -4,16 +4,13 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
-overrides:
-  '@inkbox/sdk': github:inkbox-ai/inkbox#dbcc15ccd2304e6104e6dd5286155d923698294e&path:/sdk/typescript
-
 importers:
 
   .:
     dependencies:
       '@inkbox/sdk':
-        specifier: github:inkbox-ai/inkbox#dbcc15ccd2304e6104e6dd5286155d923698294e&path:/sdk/typescript
-        version: https://codeload.github.com/inkbox-ai/inkbox/tar.gz/dbcc15ccd2304e6104e6dd5286155d923698294e#path:/sdk/typescript
+        specifier: '>=0.7.54 <1.0.0'
+        version: 0.7.54
       json5:
         specifier: ^2.2.3
         version: 2.2.3
@@ -374,9 +371,8 @@ packages:
     peerDependencies:
       hono: ^4
 
-  '@inkbox/sdk@https://codeload.github.com/inkbox-ai/inkbox/tar.gz/dbcc15ccd2304e6104e6dd5286155d923698294e#path:/sdk/typescript':
-    resolution: {path: /sdk/typescript, tarball: https://codeload.github.com/inkbox-ai/inkbox/tar.gz/dbcc15ccd2304e6104e6dd5286155d923698294e}
-    version: 0.7.41
+  '@inkbox/sdk@0.7.54':
+    resolution: {integrity: sha512-myYJtMFFy3Sr4EJt+VSK+qcN/Yet7naYKfiphBTR5/QGle1aK0zUQ8ztJf2f+7yuojA6/6gj7+wrq56Bg4gAVQ==}
     engines: {node: '>=22'}
 
   '@isaacs/fs-minipass@4.0.1':
@@ -2610,7 +2606,7 @@ snapshots:
     dependencies:
       hono: 4.12.18
 
-  '@inkbox/sdk@https://codeload.github.com/inkbox-ai/inkbox/tar.gz/dbcc15ccd2304e6104e6dd5286155d923698294e#path:/sdk/typescript':
+  '@inkbox/sdk@0.7.54':
     dependencies:
       '@peculiar/x509': 2.0.0
       ajv: 8.20.0

@@ -42,5 +42,4 @@ retry. Keep histories until the corresponding session and outstanding deliveries
 are retired. Do not delete them to retry an uncertain send.
 
 Native contracts are tested against OpenClaw 2026.5.27. Source development uses the
-pinned SDK revision in `pnpm-lock.yaml`; the package dependency requires SDK 0.7.38
-or later. Building this branch does not publish that SDK version.
+published SDK version in `pnpm-lock.yaml`. The plugin requires SDK 0.7.54 or later.

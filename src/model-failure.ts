@@ -1,7 +1,18 @@
+import { modelRefusalReason, modelRefusalReply } from "@inkbox/sdk";
+
 export type ModelFailureCode = "model_quota_exceeded" | "model_auth_failed" | "model_unavailable";
 
 /** What a correspondent receives instead of the provider's refusal text. */
 export const MODEL_FAILURE_REPLY = "Sorry, I hit an error while working on that and had to stop. Try sending it again.";
+
+/** The Inkbox reply for an account refusal named in any of the texts, else the generic apology. Never the texts themselves. */
+export function modelFailureReply(...texts: (string | undefined)[]): string {
+  for (const text of texts) {
+    const reply = text ? modelRefusalReply(text) : null;
+    if (reply) return reply;
+  }
+  return MODEL_FAILURE_REPLY;
+}
 
 export const MODEL_FAILURE_CODES: readonly ModelFailureCode[] = ["model_quota_exceeded", "model_auth_failed", "model_unavailable"];
 
@@ -16,6 +27,10 @@ const STATUS = /(?:^|\bHTTP\s+)([1-5]\d\d)\b/i;
  */
 export function classifyModelFailure(error: string | undefined): ModelFailureCode | undefined {
   if (!error) return undefined;
+  const refused = modelRefusalReason(error);
+  if (refused === "customer_model_key_rejected") return "model_auth_failed";
+  // Every other refusal is an account limit that retrying will not clear.
+  if (refused) return "model_quota_exceeded";
   const status = Number(STATUS.exec(error.trim())?.[1]);
   if (status === 402 || QUOTA.test(error)) return "model_quota_exceeded";
   if (status === 401 || status === 403 || AUTH.test(error)) return "model_auth_failed";

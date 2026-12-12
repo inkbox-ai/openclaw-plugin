@@ -34,6 +34,8 @@ export async function settleCaughtA2AFailure(params: {
   replyIntentCommitted?: boolean;
   replyIntentAttempted?: boolean;
   beforeFail: () => Promise<void>;
+  /** Replaces the generic reason, e.g. with the Inkbox reply for a refused model call. */
+  text?: string;
 }): Promise<"finalized" | "preserved"> {
   if (params.signal.aborted) return "preserved";
   if (params.replyIntentCommitted) return "finalized";
@@ -48,7 +50,7 @@ export async function settleCaughtA2AFailure(params: {
   // Do not replay this mutation after a transport error: it may be accepted.
   await params.identity.a2aReply(params.taskId, {
     intent: "fail",
-    text: "The worker could not finish this task because its execution failed.",
+    text: params.text ?? "The worker could not finish this task because its execution failed.",
   });
   return "finalized";
 }

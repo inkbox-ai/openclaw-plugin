@@ -24,6 +24,7 @@ vi.mock("openclaw/plugin-sdk/inbound-envelope", () => ({
 
 import { createInkboxSessionBridge } from "../../src/inbound/session.js";
 import { isInkboxSilentReply } from "../../src/silent-reply.js";
+import { MODEL_REFUSAL_REPLIES } from "@inkbox/sdk";
 import { MODEL_FAILURE_REPLY } from "../../src/model-failure.js";
 import { recordInkboxReplyLifecycle } from "../../src/reply-capture.js";
 import { dispatchInbound } from "../../src/inbound/dispatch.js";
@@ -1048,6 +1049,65 @@ describe("Companion model provider failures", () => {
     expect(sent).toHaveLength(1);
     expect(sent[0]).toContain(MODEL_FAILURE_REPLY);
     expect(sent[0]).not.toContain("billing");
+  });
+
+  const refusals = {
+    included_credits_unavailable: [402, "payment required", "model_quota_exceeded"],
+    included_credits_exhausted: [402, "payment required", "model_quota_exceeded"],
+    spending_limit_reached: [402, "payment required", "model_quota_exceeded"],
+    model_capacity_reserved: [429, "model capacity reserved", "model_quota_exceeded"],
+    customer_model_key_rejected: [401, "model key invalid", "model_auth_failed"],
+    customer_credits_exhausted: [402, "payment required", "model_quota_exceeded"],
+  } as const;
+  // The error a native run ends with when the Inkbox model gateway refuses the call.
+  function refusedRunError(reason: keyof typeof refusals) {
+    const [status, label] = refusals[reason];
+    const body = JSON.stringify({ error: { code: label.replaceAll(" ", "_"), reason, message: `${label}: ${reason}`, type: "invalid_request_error" } });
+    return `HTTP ${status}: ${body}`;
+  }
+
+  it.each(Object.keys(refusals) as (keyof typeof refusals)[])("sends a plain email correspondent the Inkbox reply for %s", async (reason) => {
+    const s = setup("mail");
+    const error = refusedRunError(reason);
+    failRun(s, error, { text: `⚠️ Agent failed before reply: ${error}`, isError: true });
+    const received = plainMail();
+    await dispatchInbound(received, s.bridge.handlers);
+    expect(await s.bridge.deliveryState(received)).toEqual({ state: "failed", code: refusals[reason][2] });
+    const sent = sentMessages(s);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toContain(MODEL_REFUSAL_REPLIES[reason]);
+    expect(sent[0]).not.toContain(reason);
+    expect(sent[0]).not.toContain(MODEL_FAILURE_REPLY);
+  });
+
+  it.each(Object.keys(refusals) as (keyof typeof refusals)[])("sends a Companion correspondent the Inkbox reply for %s from the run error", async (reason) => {
+    const s = setup("imessage");
+    failRun(s, refusedRunError(reason), { text: billing });
+    const received = event("ordinary", 1, "imessage");
+    await dispatchInbound(received, s.bridge.handlers);
+    await settle(s.bridge);
+    expect(await s.bridge.deliveryState(received)).toEqual({ state: "failed", code: refusals[reason][2] });
+    const sent = sentMessages(s);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toContain(MODEL_REFUSAL_REPLIES[reason]);
+    expect(sent[0]).not.toContain(reason);
+    expect(sent[0]).not.toContain("billing");
+  });
+
+  it.each([
+    ["HTTP 429: Rate limit reached for requests", "model_unavailable"],
+    ["HTTP 503: Service Unavailable", "model_unavailable"],
+  ])("keeps the generic apology for %s", async (error, code) => {
+    const s = setup("mail");
+    failRun(s, error);
+    const received = plainMail();
+    await dispatchInbound(received, s.bridge.handlers);
+    expect(await s.bridge.deliveryState(received)).toEqual({ state: "failed", code });
+    const sent = sentMessages(s);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toContain(MODEL_FAILURE_REPLY);
+    expect(sent[0]).not.toContain("Rate limit");
+    expect(sent[0]).not.toContain("Service Unavailable");
   });
 
   it("keeps a plain turn answered when its reply was accepted before the refusal", async () => {
