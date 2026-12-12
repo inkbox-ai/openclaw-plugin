@@ -46,6 +46,14 @@ describe('remote native tools',()=>{
   vi.stubEnv('INKBOX_REMOTE_TOOLS_EXCLUDE',value);
   expect(JSON.parse((await discover().execute('list',{})).content[0].text).tools).toEqual(descriptors);
  });
+ it('keeps browser Ask for hosted remote tools under a managed Ask policy',async()=>{
+  vi.stubEnv('INKBOX_HOSTED_MODE','1');
+  const args={name:'example_write',arguments:{text:'hello'}};
+  const release=bindManagedToolPolicy(context.sessionKey,{mode:'ask',runId:context.runId,validate:async()=>{},ask:async()=>false});
+  try { expect(await remote.before({toolName:'inkbox_remote_call',toolCallId:'ask',params:args},context)).toMatchObject({block:true,blockReason:'Tool execution was denied.'}); }
+  finally { release(); }
+  await expect(call().execute('ask',args)).rejects.toThrow('not been approved');expect(calls).toEqual([]);
+ });
  it('lists the schedule tools directly in hosted mode and keys each write to its native call',async()=>{
   const names=['inkbox_schedule_create','inkbox_schedules_list','inkbox_schedule_update','inkbox_schedule_delete'];
   expect(native.filter(tool=>names.includes(tool.name))).toEqual([]);
@@ -56,7 +64,8 @@ describe('remote native tools',()=>{
   const create=native.find(tool=>tool.name==='inkbox_schedule_create');
   const args={name:'Digest',prompt:'Summarize',timing:{kind:'interval',seconds:3600}};
   await expect(create.execute('s',args)).rejects.toThrow('not been approved');
-  const result=await remote.before({toolName:'inkbox_schedule_create',toolCallId:'s',params:args},context);result.requireApproval.onResolution('allow-once');
+  // A hosted run started by an inbound event has no one to ask, so the call is approved.
+  expect(await remote.before({toolName:'inkbox_schedule_create',toolCallId:'s',params:args},context)).toBeUndefined();
   expect((await create.execute('s',args)).structuredContent).toEqual({id:'receipt'});
   expect(calls.map(call=>call.name)).toEqual(['inkbox_schedule_create','inkbox_schedule_create']);
   expect(calls[0].arguments).toMatchObject(args);expect(typeof calls[0].arguments.idempotency_key).toBe('string');

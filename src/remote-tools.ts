@@ -145,7 +145,8 @@ export class RemoteTools {
       const id = event.toolCallId ?? context.toolCallId;
       if (!id) throw new Error("Native tool-call identity is unavailable.");
       const fingerprint = hash([event.toolName, event.params]);
-      if (turn.source && !managed || managed?.mode === "yolo") { turn.approvals.set(id, fingerprint); return; }
+      // Hosted runs without a managed chat policy are started by inbound events, where no one can answer a prompt.
+      if ((turn.source || process.env.INKBOX_HOSTED_MODE === "1") && !managed || managed?.mode === "yolo") { turn.approvals.set(id, fingerprint); return; }
       if (managed?.ask) {
         if (!await managed.ask({ name: event.toolName, arguments: structuredClone(event.params), callId: id })) throw new Error("Tool execution was denied.");
         await this.validate(turn, context);
