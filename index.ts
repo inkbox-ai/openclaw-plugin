@@ -205,7 +205,7 @@ function registerHostedCallSettlementHooks(api: any): void {
     bindA2AProgressActivityToRun(event, context);
   });
   api.on("before_tool_call", async (event: any, hookContext: any) => {
-    const context = routedToolContext(hookContext);
+    const context = routedToolContext(hookContext, event.toolCallId ?? hookContext.toolCallId);
     const sourceDecision = guardRetiredNativeRun(event, context) ?? guardNativeSourceTool(event, context);
     if (sourceDecision) return sourceDecision;
     recordSilentSendBeforeToolCall(event, context);

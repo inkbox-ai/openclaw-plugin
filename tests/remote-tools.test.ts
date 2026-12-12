@@ -3,6 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RemoteTools, bindManagedToolPolicy } from "../src/remote-tools.js";
+import { bindToolRunSession, releaseToolRunSession, routedToolContext } from "../src/tool-run-session.js";
 import { bindNativeSource } from "../src/native-source.js";
 
 let home: string, calls: any[], descriptors: any[], remote: RemoteTools, native: any[], context: any, authority: string;
@@ -70,6 +71,34 @@ describe('remote native tools',()=>{
   expect(calls.map(call=>call.name)).toEqual(['inkbox_schedule_create','inkbox_schedule_create']);
   expect(calls[0].arguments).toEqual(args);expect(calls[1].requestState).toBe('durable-operation');
   expect(calls[1].arguments).toEqual(calls[0].arguments);
+ });
+ it('executes an approved inbound schedule only for its bound policy key, session and call',async()=>{
+  vi.stubEnv('INKBOX_HOSTED_MODE','1');
+  descriptors.push({...descriptors[0],name:'inkbox_schedule_create',annotations:{readOnlyHint:false}});
+  const policy={sessionKey:'agent:main:inkbox:direct:peer',sessionId:context.sessionId};
+  const schedule=(factoryContext:typeof policy)=>{
+   let create:any;
+   remote.register({registerTool:(factory:any)=>{create=factory(factoryContext).find((tool:any)=>tool.name==='inkbox_schedule_create')}});
+   return create;
+  };
+  const args={text:'remind me'};
+  const hook={...policy,runId:context.runId,toolCallId:'schedule'};
+  const event={toolName:'inkbox_schedule_create',toolCallId:hook.toolCallId,params:args};
+  bindToolRunSession(context);
+  const release=bindManagedToolPolicy(context.sessionKey,{mode:'ask',runId:context.runId,validate:async()=>{},ask:async()=>false});
+  try{
+   expect(await remote.before(event,routedToolContext(hook))).toMatchObject({block:true});
+   await expect(schedule(policy).execute('schedule',args)).rejects.toThrow('not been approved');
+   release();
+   expect(await remote.before(event,routedToolContext(hook))).toBeUndefined();
+   await expect(schedule({...policy,sessionId:'other'}).execute('schedule',args)).rejects.toThrow('not been approved');
+   await expect(schedule({...policy,sessionKey:'other'}).execute('schedule',args)).rejects.toThrow('not been approved');
+   await expect(schedule(policy).execute('other',args)).rejects.toThrow('not been approved');
+   expect(calls).toEqual([]);
+   expect((await schedule(policy).execute('schedule',args)).structuredContent).toEqual({id:'receipt'});
+   releaseToolRunSession(context);remote.end(context);
+   await expect(schedule(policy).execute('schedule',args)).rejects.toThrow('not been approved');
+  }finally{release();releaseToolRunSession(context)}
  });
  it('hides excluded tools from discovery and refuses calls to them',async()=>{
   vi.stubEnv('INKBOX_REMOTE_TOOLS_EXCLUDE',' example_write , ,other ');
