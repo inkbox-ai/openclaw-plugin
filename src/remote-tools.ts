@@ -204,8 +204,6 @@ export class RemoteTools {
       ...(process.env.INKBOX_HOSTED_MODE !== "1" ? [] : Object.entries(scheduleTools).map(([name, definition]) => ({ name, ...definition,
         execute: (id: string, args: Record<string, unknown>, signal?: AbortSignal) => {
           const values = Object.fromEntries(Object.entries(args).filter(([, value]) => value !== undefined));
-          // A retried native call reuses its key, so a write lands once.
-          if (name !== "inkbox_schedules_list") values.idempotency_key = hash([context.sessionId, id, name]);
           return this.call(name, name, values, args, id, context, signal);
         } }))),
     ], { names: ["inkbox_remote_tools", "inkbox_remote_call", "inkbox_reply_current", ...Object.keys(scheduleTools)] });
