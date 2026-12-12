@@ -103,7 +103,7 @@
   "packageManager": "pnpm@10.28.0",
   "pnpm": {
     "overrides": {
-      "@inkbox/sdk": "github:inkbox-ai/inkbox#206d3e19a58bdf1a7a5e2dc74584e6f911322779&path:/sdk/typescript"
+      "@inkbox/sdk": "github:inkbox-ai/inkbox#79409bb0b02970aa1fde26552122d41b618255d8&path:/sdk/typescript"
     }
   }
 }

@@ -161,6 +161,19 @@ it('enforces configured email recipients against the canonical remote arguments'
  const blocked={...allowed,arguments:{...allowed.arguments,recipients:{to:['allowed@example.test'],cc:['blocked@example.test'],bcc:[]}}};
  await approve('blocked',blocked);await expect(call().execute('blocked',blocked)).rejects.toThrow();expect(calls).toHaveLength(2);
 });
+it('refuses a conversation send while an outbound allowlist is set, since it ignores the recipient',async()=>{
+ remote.end(context);native=[];
+ remote=new RemoteTools({getClient:async()=>({_apiKey:'synthetic',_baseUrl:'https://example.test',whoami:async()=>({authSubtype:authority})}),getIdentity:async()=>({id:'identity-test'})} as any,()=>({allowedRecipients:['+15550000001']}),home);
+ remote.begin(context);remote.register({registerTool:(factory:any)=>native.push(...factory({sessionKey:context.sessionKey,sessionId:context.sessionId}))});
+ descriptors=[{name:'inkbox_imessage_send',inputSchema:{type:'object'}},{name:'inkbox_whatsapp_send',inputSchema:{type:'object'}}];
+ const direct={name:'inkbox_imessage_send',arguments:{recipient:'+15550000001',text:'Hello'}};
+ await approve('direct',direct);await call().execute('direct',direct);expect(calls).toHaveLength(2);
+ for (const [id,name] of [['imessage-conversation','inkbox_imessage_send'],['whatsapp-conversation','inkbox_whatsapp_send']] as const) {
+  const conversation={name,arguments:{conversation_id:'conversation-1',recipient:'+15550000001',text:'Hello'}};
+  await approve(id,conversation);await expect(call().execute(id,conversation)).rejects.toThrow('cannot enforce');
+ }
+ expect(calls).toHaveLength(2);
+});
 it('applies managed Ask to legacy contact tools before local execution',async()=>{
  authority='api_key.admin_scoped';const ask=vi.fn(async()=>false);
  const release=bindManagedToolPolicy(context.sessionKey,{mode:'ask',runId:context.runId,validate:async()=>{},ask});

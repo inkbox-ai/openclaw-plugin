@@ -1,3 +1,4 @@
+import { modelRefusalReply } from "@inkbox/sdk";
 import { classifyModelFailure, type ModelFailureCode } from "./model-failure.js";
 import { isInkboxSilentReply } from "./silent-reply.js";
 
@@ -47,6 +48,7 @@ export function trackNativeRunOutcome() {
 /** Capture an auxiliary agent answer without claiming delivery to a conversation. */
 export function createInkboxTextReplyCapture() {
   const texts: string[] = [];
+  const errors: string[] = [];
   let sawError = false;
   let native: NativeOutcome | undefined;
   return {
@@ -65,6 +67,7 @@ export function createInkboxTextReplyCapture() {
     transformReplyPayload(payload: { text?: string; isError?: boolean }): null {
       if (payload.isError) sawError = true;
       const text = typeof payload.text === "string" ? payload.text.trim() : "";
+      if (text && payload.isError) errors.push(text);
       if (text && !payload.isError && !isInkboxSilentReply(text)) texts.push(text);
       // The host classifies this as intentional channel transformation, so a
       // captured answer does not cause a second "nothing delivered" fallback.
@@ -78,5 +81,13 @@ export function createInkboxTextReplyCapture() {
     // Best-effort callers such as progress updates drop text only for a known failure.
     failed(): boolean { return native?.failed === true || (sawError && texts.length === 0); },
     lastText(): string { return texts.at(-1) ?? ""; },
+    /** The Inkbox reply when the run's model call was refused for an account reason; never the error text. */
+    refusalReply(): string | undefined {
+      for (const text of [native?.error, ...errors]) {
+        const reply = text ? modelRefusalReply(text) : null;
+        if (reply) return reply;
+      }
+      return undefined;
+    },
   };
 }

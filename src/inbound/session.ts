@@ -5421,6 +5421,7 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
             replyIntentCommitted: context.replyIntentCommitted,
             replyIntentAttempted: (await readA2ARegistry())[key]?.replyIntentFenced,
             beforeFail: context.beforeReplyIntent,
+            text: replyCapture.refusalReply(),
           });
           if (outcome === "finalized") await writeA2ARegistry(key, data, "finalized");
         } catch (settlementError) {

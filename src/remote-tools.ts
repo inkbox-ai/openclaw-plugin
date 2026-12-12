@@ -143,7 +143,8 @@ export class RemoteTools {
       if (turn.approvals.get(id) !== hash([local, original])) throw new Error("This native tool call has not been approved.");
       const allowed = this.config().allowedRecipients;
       if (allowed?.length) {
-        const recipients = name === "inkbox_email_reply" && args.approved_recipients && typeof args.approved_recipients === "object" ? Object.values(args.approved_recipients).flat() : name === "inkbox_email_send" || name === "inkbox_email_forward" ? args.recipients && typeof args.recipients === "object" ? Object.values(args.recipients).flat() : [] : name === "inkbox_text_send" ? args.to : name === "inkbox_imessage_send" ? [args.recipient].flat() : null;
+        // A conversation send reaches the conversation's members, not `recipient`, so it has no checkable recipient.
+        const recipients = name === "inkbox_email_reply" && args.approved_recipients && typeof args.approved_recipients === "object" ? Object.values(args.approved_recipients).flat() : name === "inkbox_email_send" || name === "inkbox_email_forward" ? args.recipients && typeof args.recipients === "object" ? Object.values(args.recipients).flat() : [] : name === "inkbox_text_send" ? args.to : name === "inkbox_imessage_send" && args.conversation_id == null ? [args.recipient].flat() : null;
         if (Array.isArray(recipients) && recipients.length && recipients.every(value => typeof value === "string")) {
           const blocked = checkOutboundRecipients(recipients as string[], allowed); if (blocked) throw new Error(blocked);
         } else if (!Object.values(aliases).includes(name)) throw new Error("This remote tool cannot enforce the configured recipient allowlist.");
