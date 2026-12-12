@@ -21,7 +21,7 @@ export interface InboundCallDecision {
 // allowlist decision. Text and call payloads have moved from singular
 // `contact` to plural `contacts`, so tolerate both during rollout. Text/call
 // keep the previous first-contact allowlist behavior.
-function resolveRemoteContactIds(
+export function resolveRemoteContactIds(
   parsed: any,
   kind: "slack" | "mail" | "text" | "imessage" | "whatsapp" | "call" | "call-ended",
 ): string[] {
@@ -49,7 +49,7 @@ function resolveRemoteContactIds(
   return typeof contact?.id === "string" ? [contact.id] : [];
 }
 
-function anyInboundContactAllowed(contactIds: string[], allowedContactIds?: string[]): boolean {
+export function anyInboundContactAllowed(contactIds: string[], allowedContactIds?: string[]): boolean {
   if (!allowedContactIds?.length) {
     return true;
   }

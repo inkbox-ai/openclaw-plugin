@@ -5,15 +5,15 @@ settings:
   excludeLinksFromLockfile: false
 
 overrides:
-  '@inkbox/sdk': github:inkbox-ai/inkbox#dbcc15ccd2304e6104e6dd5286155d923698294e&path:/sdk/typescript
+  '@inkbox/sdk': github:inkbox-ai/inkbox#79409bb0b02970aa1fde26552122d41b618255d8&path:/sdk/typescript
 
 importers:
 
   .:
     dependencies:
       '@inkbox/sdk':
-        specifier: github:inkbox-ai/inkbox#dbcc15ccd2304e6104e6dd5286155d923698294e&path:/sdk/typescript
-        version: https://codeload.github.com/inkbox-ai/inkbox/tar.gz/dbcc15ccd2304e6104e6dd5286155d923698294e#path:/sdk/typescript
+        specifier: github:inkbox-ai/inkbox#79409bb0b02970aa1fde26552122d41b618255d8&path:/sdk/typescript
+        version: https://codeload.github.com/inkbox-ai/inkbox/tar.gz/79409bb0b02970aa1fde26552122d41b618255d8#path:/sdk/typescript
       json5:
         specifier: ^2.2.3
         version: 2.2.3
@@ -374,9 +374,9 @@ packages:
     peerDependencies:
       hono: ^4
 
-  '@inkbox/sdk@https://codeload.github.com/inkbox-ai/inkbox/tar.gz/dbcc15ccd2304e6104e6dd5286155d923698294e#path:/sdk/typescript':
-    resolution: {path: /sdk/typescript, tarball: https://codeload.github.com/inkbox-ai/inkbox/tar.gz/dbcc15ccd2304e6104e6dd5286155d923698294e}
-    version: 0.7.41
+  '@inkbox/sdk@https://codeload.github.com/inkbox-ai/inkbox/tar.gz/79409bb0b02970aa1fde26552122d41b618255d8#path:/sdk/typescript':
+    resolution: {path: /sdk/typescript, tarball: https://codeload.github.com/inkbox-ai/inkbox/tar.gz/79409bb0b02970aa1fde26552122d41b618255d8}
+    version: 0.7.54
     engines: {node: '>=22'}
 
   '@isaacs/fs-minipass@4.0.1':
@@ -2610,7 +2610,7 @@ snapshots:
     dependencies:
       hono: 4.12.18
 
-  '@inkbox/sdk@https://codeload.github.com/inkbox-ai/inkbox/tar.gz/dbcc15ccd2304e6104e6dd5286155d923698294e#path:/sdk/typescript':
+  '@inkbox/sdk@https://codeload.github.com/inkbox-ai/inkbox/tar.gz/79409bb0b02970aa1fde26552122d41b618255d8#path:/sdk/typescript':
     dependencies:
       '@peculiar/x509': 2.0.0
       ajv: 8.20.0

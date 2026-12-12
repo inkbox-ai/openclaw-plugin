@@ -468,6 +468,8 @@ After the gateway prints `[gateway] ready`, `[inkbox] tunnel open`, mail/text su
 | `imessageThreadedReplies` | no | `false` | Source-targeted native replies and durable follow-ups. |
 | `vault.keyEnvVar` | no | `INKBOX_OPENCLAW_VAULT_KEY` | Env var containing the vault unlock key. |
 
+To hide remote Inkbox tools, set `INKBOX_REMOTE_TOOLS_EXCLUDE` in the plugin's environment to a comma-separated list of tool names. `inkbox_remote_tools` leaves them out, and `inkbox_remote_call` and the contact compatibility tools refuse them. Unset or empty keeps the full catalog.
+
 ## Tools
 
 Claimed identities can discover and execute the current remote catalog with
@@ -485,7 +487,7 @@ Required by default:
 - Inbound A2A tasks are delivered into isolated context sessions. During those
   turns, `inkbox_a2a_complete`, `inkbox_a2a_ask_caller`, and
   `inkbox_a2a_fail` commit the task outcome explicitly.
-- The dependency floor is `@inkbox/sdk` 0.7.41. Source development pins its exact Git revision.
+- The dependency floor is `@inkbox/sdk` 0.7.54. Source development pins its exact Git revision.
 - Email reads: `inkbox_list_unread_emails`, `inkbox_list_emails`, `inkbox_get_email`, `inkbox_get_email_thread`
 - SMS reads: `inkbox_list_text_conversations`, `inkbox_get_text_conversation` (conversation-ID aware, groups included by default)
 - iMessage reads: `inkbox_list_imessage_conversations`, `inkbox_get_imessage_conversation`
