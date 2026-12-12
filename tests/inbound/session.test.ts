@@ -7407,3 +7407,137 @@ describe("createIMessageTypingPulse", () => {
     expect(sendIMessageTyping).toHaveBeenCalledTimes(countAtCap);
   });
 });
+
+describe("call WebSocket inbound contact allowlist", () => {
+  beforeEach(() => {
+    realtimeMock.available = true;
+    realtimeMock.sessions = [];
+    realtimeMock.toolCallOnAudio = false;
+    realtimeMock.resolveCalls = [];
+    realtimeMock.connectError = undefined;
+    realtimeMock.onSubmitToolResult = undefined;
+  });
+
+  const stacks = {
+    inkbox_tts_stt: { voiceRealtime: { enabled: false } },
+    openai_realtime: { voiceRealtime: { enabled: true, provider: "openai" } },
+  };
+
+  function callBridge(config: Record<string, unknown>, contacts: unknown[]) {
+    const runtime = createContactRuntime({ lookup: vi.fn(async () => contacts) });
+    const channelRuntime = createChannelRuntime();
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const bridge = createInkboxSessionBridge({
+      cfg: {},
+      account: { accountId: "default", config: { identity: "smoke-agent", ...config } } as any,
+      runtime: runtime as any,
+      channelRuntime,
+      logger: logger as any,
+    });
+    return { bridge, channelRuntime, logger };
+  }
+
+  function callSocket(url?: string, context?: Record<string, unknown>) {
+    const ws = new FakeInkboxWebSocket(
+      [JSON.stringify({ event: "start", stream_id: "stream-1" }), JSON.stringify({ event: "stop" })],
+      url,
+    );
+    if (context) ws.headers.set("x-call-context", JSON.stringify(context));
+    return ws;
+  }
+
+  function expectRejected(
+    ws: FakeInkboxWebSocket,
+    channelRuntime: ReturnType<typeof createChannelRuntime>,
+    bridge: ReturnType<typeof createInkboxSessionBridge>,
+  ) {
+    expect(ws.close).toHaveBeenCalledWith(1008, "caller not permitted");
+    expect(ws.accept).not.toHaveBeenCalled();
+    expect(ws.sent).toEqual([]);
+    expect(channelRuntime.inbound.dispatchReply).not.toHaveBeenCalled();
+    expect(realtimeMock.sessions).toEqual([]);
+    expect(bridge.activeCalls.size).toBe(0);
+  }
+
+  it.each(Object.keys(stacks) as (keyof typeof stacks)[])(
+    "closes an inbound call from a contact outside allowedInboundContactIds (%s)",
+    async (stack) => {
+      const { bridge, channelRuntime, logger } = callBridge(
+        { ...stacks[stack], allowedInboundContactIds: ["allowed-contact"] },
+        [{ id: "other-contact", preferredName: "Other" }],
+      );
+      const ws = callSocket();
+      await bridge.wsHandler(ws as any);
+      expectRejected(ws, channelRuntime, bridge);
+      expect(logger.info).toHaveBeenCalledWith(expect.stringContaining("call_id=call-1"));
+    },
+  );
+
+  it.each(Object.keys(stacks) as (keyof typeof stacks)[])(
+    "closes an inbound call from a caller with no contact (%s)",
+    async (stack) => {
+      const { bridge, channelRuntime } = callBridge(
+        { ...stacks[stack], allowedInboundContactIds: ["allowed-contact"] },
+        [],
+      );
+      const ws = callSocket();
+      await bridge.wsHandler(ws as any);
+      expectRejected(ws, channelRuntime, bridge);
+    },
+  );
+
+  it("answers an inbound call from an allowed contact", async () => {
+    const { bridge } = callBridge(
+      { ...stacks.inkbox_tts_stt, allowedInboundContactIds: ["allowed-contact"] },
+      [{ id: "allowed-contact", preferredName: "Allowed" }],
+    );
+    const ws = callSocket();
+    await bridge.wsHandler(ws as any);
+    expect(ws.accept).toHaveBeenCalledOnce();
+    expect(ws.close).not.toHaveBeenCalledWith(1008, "caller not permitted");
+  });
+
+  it("answers an inbound call whose signed call context names an allowed contact", async () => {
+    const { bridge } = callBridge(
+      { ...stacks.inkbox_tts_stt, allowedInboundContactIds: ["allowed-contact"] },
+      [],
+    );
+    const ws = callSocket(undefined, {
+      call_id: "call-1",
+      direction: "inbound",
+      remote_phone_number: "+15551234567",
+      contacts: [{ id: "allowed-contact" }],
+    });
+    await bridge.wsHandler(ws as any);
+    expect(ws.accept).toHaveBeenCalledOnce();
+  });
+
+  it("answers an outbound call the agent placed even when the contact is not allowed", async () => {
+    const { bridge } = callBridge(
+      { ...stacks.openai_realtime, allowedInboundContactIds: ["allowed-contact"] },
+      [{ id: "other-contact", preferredName: "Other" }],
+    );
+    const context = registerOutboundCallContext({
+      toNumber: "+15551234567",
+      purpose: "the project launch checklist",
+    })!;
+    const ws = callSocket(
+      decorateCallWebsocketUrlWithContext("wss://example.com/inkbox/phone/media/ws?call_id=call-out", context),
+    );
+    await bridge.wsHandler(ws as any);
+    expect(ws.close).not.toHaveBeenCalledWith(1008, "caller not permitted");
+    expect(realtimeMock.sessions).toHaveLength(1);
+  });
+
+  it.each(Object.keys(stacks) as (keyof typeof stacks)[])(
+    "answers any inbound caller when no allowlist is configured (%s)",
+    async (stack) => {
+      const { bridge } = callBridge(stacks[stack], []);
+      const ws = callSocket();
+      await bridge.wsHandler(ws as any);
+      expect(ws.close).not.toHaveBeenCalledWith(1008, "caller not permitted");
+      if (stack === "openai_realtime") expect(realtimeMock.sessions).toHaveLength(1);
+      else expect(ws.accept).toHaveBeenCalledOnce();
+    },
+  );
+});

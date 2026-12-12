@@ -1,4 +1,4 @@
-import { dispatchInbound } from "./dispatch.js";
+import { anyInboundContactAllowed, dispatchInbound, resolveRemoteContactIds } from "./dispatch.js";
 import { VoiceNoteInbox, VoiceNoteNotAdmitted, pollVoiceNote, voiceNoteContext } from "../voice-notes.js";
 import { whatsappGroup, validWhatsAppGroup, validWhatsAppCompanion } from "../whatsapp-groups.js";
 import { checkOutboundRecipients } from "../allowlist.js";
@@ -6755,6 +6755,16 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
       return;
     }
     const meta = await resolveCallMeta(opts, ws, callMetaById);
+    if (meta.direction !== "outbound" && !meta.outboundContext) {
+      const context = parseCallContext(headerValue(ws.headers, "x-call-context"));
+      const contactIds = [meta.contact?.id, ...resolveRemoteContactIds(context, "call")]
+        .filter((id): id is string => typeof id === "string" && id.length > 0);
+      if (!anyInboundContactAllowed(contactIds, opts.account.config.allowedInboundContactIds)) {
+        opts.logger?.info?.(`Inkbox call WebSocket closed: call_id=${meta.callId} caller is not in allowedInboundContactIds`);
+        await ws.close(1008, "caller not permitted");
+        return;
+      }
+    }
     const active = createActiveCall(meta, ws);
 
     if (!isVoiceRealtimeExplicitlyDisabled(opts.account)) {

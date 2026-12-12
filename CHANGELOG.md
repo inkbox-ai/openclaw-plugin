@@ -2,9 +2,18 @@
 
 ## 0.2.30 (unreleased)
 
+### Added
+
 - Add `INKBOX_REMOTE_TOOLS_EXCLUDE`, a comma-separated list of remote Inkbox tool names to hide. `inkbox_remote_tools` leaves listed tools out, and `inkbox_remote_call` and the contact compatibility tools refuse them. Unset or empty keeps the full catalog.
+
+### Changed
+
 - When Inkbox refuses a model call for an account reason (`included_credits_unavailable`, `included_credits_exhausted`, `spending_limit_reached`, `model_capacity_reserved`, `customer_model_key_rejected` or `customer_credits_exhausted`), the correspondent gets the matching message from the Inkbox SDK, saying the agent can't reply and what its owner needs to do, instead of the generic apology. This applies to plain and Companion turns. These refusals now settle as `model_auth_failed` for a rejected key and `model_quota_exceeded` for every other reason. Other model failures keep the generic apology, and error text is never sent.
 - Require Inkbox SDK 0.7.54.
+
+### Fixed
+
+- Inbound calls answered on the call WebSocket now honor `allowedInboundContactIds`. When the allowlist is set, an inbound call is closed before it is answered unless the caller resolves to a listed contact, and a caller with no contact is not answered. Calls the agent places, and deployments without the allowlist, are unchanged.
 
 ## 0.2.29 (unreleased)
 
