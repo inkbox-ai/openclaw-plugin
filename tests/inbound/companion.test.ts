@@ -1110,6 +1110,18 @@ describe("Companion model provider failures", () => {
     expect(sent[0]).not.toContain("Service Unavailable");
   });
 
+  it("records a terminal history rejection even when the final fallback is unmarked", async () => {
+    const s = setup("mail");
+    failRun(s, 'HTTP 400: {"error":{"code":"invalid_encrypted_content"}}', { text: "Try /new" });
+    const received = plainMail();
+    await dispatchInbound(received, s.bridge.handlers);
+    expect(await s.bridge.deliveryState(received)).toEqual({ state: "failed", code: "model_unavailable" });
+    const sent = sentMessages(s);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toContain(MODEL_FAILURE_REPLY);
+    expect(sent[0]).not.toContain("/new");
+  });
+
   it("keeps a plain turn answered when its reply was accepted before the refusal", async () => {
     const s = setup("mail");
     terminal.receipt = async () => "accepted-reply";

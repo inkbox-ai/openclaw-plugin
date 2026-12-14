@@ -31,6 +31,7 @@ export function classifyModelFailure(error: string | undefined): ModelFailureCod
   if (refused === "customer_model_key_rejected") return "model_auth_failed";
   // Every other refusal is an account limit that retrying will not clear.
   if (refused) return "model_quota_exceeded";
+  if (/\binvalid[_ ]encrypted[_ ]content\b/i.test(error)) return "model_unavailable";
   const status = Number(STATUS.exec(error.trim())?.[1]);
   if (status === 402 || QUOTA.test(error)) return "model_quota_exceeded";
   if (status === 401 || status === 403 || AUTH.test(error)) return "model_auth_failed";

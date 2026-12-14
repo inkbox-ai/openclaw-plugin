@@ -16,6 +16,7 @@ describe("classifyModelFailure", () => {
     ["The AI service is temporarily overloaded. Please try again in a moment.", "model_unavailable"],
     ["⚠️ Selected model is at capacity. Try a different model, or wait and retry.", "model_unavailable"],
     ["LLM request failed: network connection was interrupted.", "model_unavailable"],
+    ["400 invalid encrypted content", "model_unavailable"],
     ["HTTP 503: upstream connect error", "model_unavailable"],
     ["model key invalid: customer_model_key_rejected", "model_auth_failed"],
     ['HTTP 429: {"error":{"reason":"model_capacity_reserved"}}', "model_quota_exceeded"],
