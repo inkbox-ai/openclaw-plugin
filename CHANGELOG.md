@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.31 (unreleased)
+
+### Fixed
+
+- Keep the turn open after a send when the host requires a reply.
+
 ## 0.2.30 (unreleased)
 
 ### Added

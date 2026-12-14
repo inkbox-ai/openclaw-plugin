@@ -2,7 +2,7 @@ import { RemoteTools } from "./src/remote-tools.js";
 import { recordInkboxReplyLifecycle } from "./src/reply-capture.js";
 import { bindNativeSourceRun, guardNativeSourceTool, recordNativeSourceProgress } from "./src/native-source.js";
 import { bindNativeOwner, settleNativeOwner, guardRetiredNativeRun } from "./src/native-owner.js";
-import { bindSilentSendCaptureToRun, recordSilentSendModelStarted, recordSilentSendBeforeToolCall, recordSilentSendAfterToolCall, reconcileSilentSendAgentEnd } from "./src/silent-send-capture.js";
+import { bindSilentSendCaptureToRun, recordSilentSendModelStarted, replyRequiredParams, recordSilentSendBeforeToolCall, recordSilentSendAfterToolCall, reconcileSilentSendAgentEnd } from "./src/silent-send-capture.js";
 import { bindNativeApprovalTurnToRun, markNativeConversationReset } from "./src/inbound/native-approvals.js";
 import {
   defineChannelPluginEntry,
@@ -208,6 +208,8 @@ function registerHostedCallSettlementHooks(api: any): void {
     const context = routedToolContext(hookContext, event.toolCallId ?? hookContext.toolCallId);
     const sourceDecision = guardRetiredNativeRun(event, context) ?? guardNativeSourceTool(event, context);
     if (sourceDecision) return sourceDecision;
+    const params = replyRequiredParams(event, context);
+    if (params) event = { ...event, params };
     recordSilentSendBeforeToolCall(event, context);
     const decision = await recordHostedSmsBeforeToolCall(event, context);
     if (!decision?.block) {
@@ -221,7 +223,8 @@ function registerHostedCallSettlementHooks(api: any): void {
         );
       }
     }
-    return decision ?? await remoteTools.get(api)?.before(event, context);
+    const policy = decision ?? await remoteTools.get(api)?.before(event, context);
+    return policy ?? (params ? { params } : undefined);
   });
   api.on("model_call_started", recordSilentSendModelStarted);
   api.on("after_tool_call", recordSilentSendAfterToolCall);
