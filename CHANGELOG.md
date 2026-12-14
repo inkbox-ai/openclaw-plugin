@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.32 (unreleased)
+
+### Fixed
+
+- Mark inbound turns that end in a rejected encrypted history replay as failed and keep the technical error out of the reply.
+
+## 0.2.31 (unreleased)
+
+### Fixed
+
+- Keep the turn open after a send when the host requires a reply.
+
 ## 0.2.30 (unreleased)
 
 ### Added

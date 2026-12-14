@@ -19,6 +19,7 @@ type Capture = {
   runId?: string;
   nativeSessionId?: string;
   closed: boolean;
+  requireReply: boolean;
   batchStarted: boolean;
   invalid: boolean;
   fatalInvalid: boolean;
@@ -178,8 +179,9 @@ function acceptedWrapper(
 }
 
 /** Scope explicit successful send completion to one dispatch, never the session. */
-export function beginSilentSendCapture(sessionKey: string) {
+export function beginSilentSendCapture(sessionKey: string, options?: { requireReply?: boolean }) {
   const capture: Capture = {
+    requireReply: options?.requireReply === true,
     sessionKey, marker: `[Inkbox turn correlation: ${randomUUID()}]`,
     closed: false, batchStarted: false, invalid: false, fatalInvalid: false, missingBefore: new Map(), attempts: new Map(), priorBatchCalls: new Map(), batchOrdinal: 0, beforeCount: 0,
   };
@@ -233,6 +235,16 @@ export function recordSilentSendModelStarted(event: Event, context: Context): vo
     capture.batchOrdinal += 1;
     for (const [id, attempt] of capture.attempts) capture.priorBatchCalls.set(id, attempt.name);
     capture.attempts.clear();
+  }
+}
+
+// A successful silent send terminates the model loop. Keep the original send
+// but let the model finish its reply, without replaying the send or the turn.
+export function replyRequiredParams(event: Event, context: Context) {
+  if (event.runId && context.runId && event.runId !== context.runId) return;
+  if (!sendTools.has(event.toolName ?? "") || event.params?.completeSilently !== true) return;
+  if (matching(event, context).some((capture) => capture.requireReply)) {
+    return { ...event.params, completeSilently: false };
   }
 }
 
