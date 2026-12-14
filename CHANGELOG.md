@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.33 (unreleased)
+
+### Fixed
+
+- Avoid reporting a webhook failure when a successful send intentionally ends the turn without a text reply.
+
 ## 0.2.32 (unreleased)
 
 ### Fixed
