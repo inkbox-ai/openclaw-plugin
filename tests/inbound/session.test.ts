@@ -4,6 +4,9 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { recordInkboxReplyLifecycle } from "../../src/reply-capture.js";
+import {
+  bindSilentSendCaptureToRun, recordSilentSendModelStarted, recordSilentSendBeforeToolCall, recordSilentSendAfterToolCall,
+} from "../../src/silent-send-capture.js";
 
 const realtimeMock = vi.hoisted(() => ({
   available: true,
@@ -7241,6 +7244,41 @@ describe("createInkboxSessionBridge", () => {
       await bridge.handlers.onInboundEvent?.(event);
       await vi.waitFor(() => expect(warn).toHaveBeenCalledWith(expect.stringContaining("this SDK cannot report it")));
       await vi.waitFor(() => expect(bridge.activity()).toEqual({ inbound: 0 }));
+      await bridge.shutdownA2A();
+    });
+
+    const noReply = "⚠️ Agent couldn't generate a response. Note: some tool actions may have already been executed — please verify before retrying.";
+    it.each([
+      ["accepted", noReply, false],
+      ["rejected", noReply, true],
+      ["different run", noReply, true],
+      ["accepted", "Another error", true],
+    ] as const)("handles a %s webhook send followed by %s", async (outcome, text, fails) => {
+      const { bridge, channelRuntime, report } = bridgeWith(true);
+      channelRuntime.inbound.dispatchReply.mockImplementationOnce(async (params: any) => {
+        const ctx = { sessionKey: params.routeSessionKey, runId: "run-1" };
+        bindSilentSendCaptureToRun({ prompt: params.ctxPayload.message.bodyForAgent }, ctx);
+        recordSilentSendModelStarted({}, ctx);
+        const exec = { toolName: "exec", toolCallId: "command" };
+        recordSilentSendBeforeToolCall(exec, ctx);
+        recordSilentSendAfterToolCall({ ...exec, result: {} }, ctx);
+        recordSilentSendModelStarted({}, ctx);
+        const send = { toolName: "inkbox_send_email", toolCallId: "send", params: { completeSilently: true } };
+        const owner = outcome === "different run" ? { ...ctx, runId: "run-2" } : ctx;
+        recordSilentSendBeforeToolCall(send, owner);
+        recordSilentSendAfterToolCall({ ...send, result: {
+          terminate: true, details: { inkboxSendCompletion: { accepted: outcome !== "rejected", completeSilently: true } },
+        } }, owner);
+        const payload = params.dispatcherOptions.transformReplyPayload({ text, isError: true });
+        if (payload) await params.delivery.deliver(payload, { kind: "final" });
+        return { dispatched: true };
+      });
+      await bridge.handlers.onInboundEvent?.(event);
+      await vi.waitFor(() => expect(bridge.activity()).toEqual({ inbound: 0 }));
+      expect(channelRuntime.inbound.dispatchReply).toHaveBeenCalledTimes(1);
+      expect(report).toHaveBeenCalledTimes(fails ? 1 : 0);
+      if (fails) expect(report).toHaveBeenCalledWith("smoke-agent", event.data.source.id, event.data.event_id,
+        { status: "failed", error: `agent turn failed: ${text}`, deliveryId });
       await bridge.shutdownA2A();
     });
 

@@ -2537,6 +2537,7 @@ async function dispatchInboundTurn(
     runError?: () => string | undefined;
     replyCapture?: ReturnType<typeof createInkboxTextReplyCapture>;
     deliveryOverride?: {
+      captureSilentSend?: boolean;
       deliver: (payload: unknown, info?: { kind?: string }) => Promise<{
         visibleReplySent?: boolean;
         suppression?: { reason: "channel_transform" };
@@ -2619,7 +2620,8 @@ async function dispatchInboundTurn(
   const smsReplyTarget = opts.turn.slackRoute ? `slack:${opts.turn.slackRoute.connectionId}:${opts.turn.slackRoute.conversationId}` : opts.turn.conversationId
     ? `${opts.turn.mode === "email" ? "email" : conversationPrefix}:${opts.turn.conversationId}`
     : opts.turn.remoteAddress ?? opts.turn.contactKey;
-  const silentSendCapture = (!opts.deliveryOverride || opts.turn.companionReply) && ["sms", "email", "imessage", "whatsapp", "slack"].includes(opts.turn.mode)
+  const messagingTurn = ["sms", "email", "imessage", "whatsapp", "slack"].includes(opts.turn.mode);
+  const silentSendCapture = opts.deliveryOverride?.captureSilentSend || (messagingTurn && (!opts.deliveryOverride || opts.turn.companionReply))
     ? beginSilentSendCapture(effectiveSessionKey) : undefined;
   const nativeOwner = opts.turn.bindNativeOwner && opts.turn.nativeTerminal ? trackNativeOwner(effectiveSessionKey, opts.turn.bindNativeOwner, opts.turn.nativeTerminal) : undefined;
   if (opts.turn.nativeSource && nativeOwner) opts.turn.nativeSource.marker = nativeOwner.marker;
@@ -2689,7 +2691,7 @@ async function dispatchInboundTurn(
     message: {
       inboundEventKind: opts.turn.nativeEventKind,
       body,
-      bodyForAgent: ["sms", "email", "imessage", "whatsapp", "slack"].includes(opts.turn.mode) ? `${opts.turn.body}\n\n${opts.turn.mode === "slack" ? SLACK_REPLY_STYLE + "\n\n" : ""}${approvalMarker}` : opts.turn.body,
+      bodyForAgent: messagingTurn || silentSendCapture ? `${opts.turn.body}\n\n${opts.turn.mode === "slack" ? SLACK_REPLY_STYLE + "\n\n" : ""}${approvalMarker}` : opts.turn.body,
       rawBody: opts.turn.rawText ?? opts.turn.body,
       commandBody: opts.turn.commandAuthorized === false ? "" : opts.turn.rawText ?? opts.turn.body,
       envelopeFrom: opts.turn.fromLabel,
@@ -6400,7 +6402,8 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
         timestamp: Date.now(),
         raw: { event_id: eventId },
       }, deliveryOverride: {
-        // The reply goes nowhere; an error final reply means the turn failed.
+        // A successful final send can leave OpenClaw with no text reply. Only the same turn's send can explain that warning.
+        captureSilentSend: true,
         deliver: async (payload, info) => {
           if ((info?.kind ?? "final") === "final" && (payload as { isError?: unknown } | undefined)?.isError === true) failure = payloadText(payload).trim() || "agent error";
           return { visibleReplySent: false };
