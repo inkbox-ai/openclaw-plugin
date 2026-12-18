@@ -1,3 +1,4 @@
+import { hasConversationContext } from "./conversation.js";
 import { snapshotHasVoiceNote, voiceNoteContext, voiceNoteMessage } from "../voice-notes.js";
 import { whatsappGroup, validWhatsAppGroup, renderWhatsAppMentions, renderWhatsAppReplyContext } from "../whatsapp-groups.js";
 import { isUnsupportedWhatsAppShape, whatsappDestinationEvidence, WhatsAppReadinessPending, whatsappAttachments, whatsappReady, whatsappDeliveryContext, type WhatsAppSendRejection } from "../whatsapp.js";
@@ -1007,7 +1008,7 @@ export function createCompanionReceiver(opts: {
     }
     // The snapshot still verifies the sponsor and reply route. Only the live
     // message belongs in the transcript when history is supplied separately.
-    if (job.event._inkboxConversation) {
+    if (hasConversationContext(job.event)) {
       body = "";
       voiceNoteInSnapshot = false;
     }

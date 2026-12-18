@@ -1,3 +1,4 @@
+import { hasConversationContext } from "../src/inbound/conversation.js";
 import { test } from "vitest";
 import { runIsolated } from "../src/conversation.js";
 import assert from "node:assert/strict";
@@ -104,7 +105,7 @@ test("only matching hosted scope may start a turn", async () => {
 });
 
 conversationTest(
-  "one live input, read-only history, selected tools and bounded schedules",
+  "one live input, read-only history, selected tools",
   async () => {
     const ids = new Set();
     let turns = 0;
@@ -131,7 +132,6 @@ conversationTest(
         assert.deepEqual(request.tools, [
           "reply",
           "private_reply",
-          "schedule",
           "history",
           catalog.at(-1),
         ]);
@@ -144,26 +144,14 @@ conversationTest(
             channel: "sms",
           }),
         );
-        const job = {
-          action: "create",
-          expected_revision: 0,
-          fields: {
-            name: "Reminder",
-            task: { kind: "prompt", prompt: "Check" },
-            timing: { kind: "interval", seconds: 3600 },
-          },
-        };
-        await assert.rejects(
-          invoke("bad", "schedule", { ...job, fields: { ...job.fields, execution_grant: {} } }),
-        );
-        assert.equal(await invoke("job", "schedule", job), "schedule");
-        await assert.rejects(invoke("job", "schedule", job));
+        await assert.rejects(invoke("bad", "schedule", {}));
         assert.equal(await invoke("other", catalog.at(-1)!, {}), "mcp");
-        after = () => invoke("late", "schedule", job);
+        await assert.rejects(invoke("other", catalog.at(-1)!, {}));
+        after = () => invoke("late", catalog.at(-1)!, {});
       },
     });
     assert.equal(turns, 1);
-    assert.equal(ids.size, 3);
+    assert.equal(ids.size, 2);
     await assert.rejects(after());
   },
 );
@@ -229,7 +217,7 @@ conversationTest(
       const input = submitted.mock.calls[0]![0];
       assert.doesNotMatch(JSON.stringify(input), /temporary|Alex/);
       const background = takeBackground(input)!;
-      assert.throws(() => takeBackground(input));
+      assert.equal(takeBackground(input), undefined);
       const release = registerBackground("session", "marker", background);
       const run = { sessionKey: "session", runId: "run" };
       const request = { prompt: "hello marker" };
@@ -254,7 +242,7 @@ conversationTest(
 );
 
 conversationTest(
-  "scheduled prompts bind the job, occurrence and trigger and never grant task access",
+  "scheduled prompts stay with the owner",
   async () => {
     const event = fixture();
     const data = {
@@ -273,20 +261,6 @@ conversationTest(
       facts: [],
     });
     let calls = 0;
-    await runIsolated(event, {
-      ...binding,
-      async broker() {
-        return { tools: catalog.map((name) => ({ name })) };
-      },
-      async run_turn(request) {
-        calls++;
-        assert.deepEqual(request.live.data, data);
-        assert.equal(request.context, "");
-        assert(!request.tools.includes("task_reply"));
-      },
-    });
-    assert.equal(calls, 1);
-    data.occurrence_id = "swapped";
     await assert.rejects(
       runIsolated(event, {
         ...binding,
@@ -298,7 +272,7 @@ conversationTest(
         },
       }),
     );
-    assert.equal(calls, 1);
+    assert.equal(calls, 0);
   },
 );
 
@@ -328,7 +302,7 @@ conversationTest(
 );
 
 conversationTest(
-  "webhook deliveries require the designated agent handler, source and delivery",
+  "Inbound webhooks stay with the owner",
   async () => {
     const event = fixture();
     const data = {
@@ -356,15 +330,8 @@ conversationTest(
         count++;
       },
     };
-    await runIsolated(event, host);
-    assert.equal(count, 2);
-    for (const patch of [
-      { source: { id: "other" } },
-      { handler: { type: "script" } },
-      { delivery_id: "other" },
-    ])
-      await assert.rejects(runIsolated({ ...event, data: { ...data, ...patch } }, host));
-    assert.equal(count, 2);
+    await assert.rejects(runIsolated(event, host));
+    assert.equal(count, 0);
   },
 );
 
@@ -495,5 +462,26 @@ conversationTest("calls require the matching reply tool to offer the channel", a
       },
     });
     assert.deepEqual(seen, offered === "none" ? [] : [offered]);
+  }
+});
+
+
+conversationTest("a delayed delivery keeps its live input after snapshot expiry", async () => {
+  vi.stubEnv("INKBOX_DELIVERY_MODE", "local");
+  vi.stubEnv("INKBOX_HOSTED_ACTIVATION_ID", "active");
+  vi.useFakeTimers();
+  try {
+    const event = fixture();
+    event.hosted_delivery.conversation.mode = "persistent";
+    const input = await prepareDelivery(event, "agent");
+    assert.equal(hasConversationContext(input), true);
+    vi.advanceTimersByTime(31 * 60_000);
+    assert.equal(hasConversationContext(input), false);
+    assert.equal(takeBackground(input), undefined);
+    assert.deepEqual(input.data, event.data);
+    assert.doesNotMatch(JSON.stringify(input), /temporary|Alex/);
+  } finally {
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
   }
 });

@@ -46,8 +46,6 @@ const channels = new Map([
   ["a2a.task.created", "a2a"],
   ["a2a.task.message", "a2a"],
   ["call.ended", "call"],
-  ["schedule.fired", "schedule"],
-  ["inbound.received", "inbound"],
 ]);
 
 // Load on demand so ordinary deliveries also work with earlier SDK versions.
@@ -107,30 +105,6 @@ async function prepare(
   if (b.channel === "slack") requireValid(b.live_ids.includes(data.message_id));
   if (b.channel === "call")
     requireValid(data.call?.id === b.conversation_id && b.live_ids.includes(data.call.id));
-  if (b.channel === "inbound" || b.channel === "schedule") {
-    requireValid(b.live_ids.length === 1 && b.live_ids[0] === id);
-    if (isolated)
-      requireValid(!b.history.length && !b.facts.length && !b.memories.length && !b.recent.length);
-  }
-  if (b.channel === "inbound") {
-    requireValid(
-      isolated &&
-        data.handler?.type === "agent" &&
-        data.delivery_id === b.execution_id &&
-        data.source?.id === "inbsrc_" + b.conversation_id &&
-        object(data.request),
-    );
-  }
-  if (b.channel === "schedule") {
-    requireValid(
-      isolated && data.schedule_id === b.conversation_id && data.occurrence_id === b.execution_id,
-    );
-    requireValid(
-      ["schedule_id", "occurrence_id", "name", "prompt", "intended_due_at"].every(
-        (key) => typeof data[key] === "string" && data[key].trim(),
-      ),
-    );
-  }
   const record = type === "text.received" ? data.text_message : data.message;
   if (["sms", "imessage", "whatsapp", "email"].includes(b.channel)) {
     requireValid(
@@ -175,40 +149,6 @@ export async function persistentConversation(
   );
 }
 
-function checkSchedule(args: Fields) {
-  fields(args, ["action", "schedule_id", "expected_revision", "fields"]);
-  requireValid(
-    ["create", "update", "delete"].includes(args.action) &&
-      Number.isSafeInteger(args.expected_revision) &&
-      args.expected_revision >= 0 &&
-      (args.action === "create"
-        ? args.expected_revision === 0 && !("schedule_id" in args)
-        : args.expected_revision > 0 &&
-          typeof args.schedule_id === "string" &&
-          args.schedule_id.trim()),
-  );
-  if (args.action === "delete") args.fields ??= {};
-  fields(args.fields, args.action === "delete" ? [] : ["name", "task", "timing", "enabled"]);
-  if (args.action === "create")
-    requireValid(args.fields.name && args.fields.task && args.fields.timing);
-  if ("enabled" in args.fields) requireValid(typeof args.fields.enabled === "boolean");
-  if ("name" in args.fields)
-    requireValid(typeof args.fields.name === "string" && args.fields.name.trim());
-  if ("task" in args.fields) {
-    fields(args.fields.task, ["kind", "prompt"]);
-    requireValid(
-      args.fields.task.kind === "prompt" &&
-        typeof args.fields.task.prompt === "string" &&
-        args.fields.task.prompt.trim(),
-    );
-  }
-  if ("timing" in args.fields) {
-    const timing = args.fields.timing;
-    fields(timing, ["kind", "at", "seconds", "expression", "timezone"]);
-    requireValid(["once", "interval", "cron"].includes(timing.kind));
-  }
-}
-
 function operationId(execution: string, call: string) {
   const bytes = createHash("sha256")
     .update(JSON.stringify([execution, call]))
@@ -236,7 +176,7 @@ export async function runIsolated(envelope: Fields, binding: Binding): Promise<v
   requireValid(object(catalog) && Array.isArray(catalog.tools));
   const supported = task
     ? ["task_read", "task_reply"]
-    : ["history", "attachment", "reply", "private_reply", "schedule"];
+    : ["history", "attachment", "reply", "private_reply"];
   const allowed = new Set<string>();
   const callReplies = new Set<string>();
   for (const tool of catalog.tools) {
@@ -245,11 +185,6 @@ export async function runIsolated(envelope: Fields, binding: Binding): Promise<v
       const channels = tool.inputSchema?.properties?.channel?.enum;
       if (Array.isArray(channels) && channels.includes("call")) callReplies.add(name);
     }
-    if (
-      name === "private_reply" &&
-      (event_type === "schedule.fired" || event_type === "inbound.received")
-    )
-      continue;
     if (
       typeof name === "string" &&
       (supported.includes(name) || (!task && /^mcp_[0-9a-f]{32}_[0-9a-f]{16}$/.test(name)))
@@ -281,8 +216,7 @@ export async function runIsolated(envelope: Fields, binding: Binding): Promise<v
           ["working", "input_required", "completed", "failed"].includes(args.state) &&
             typeof args.text === "string",
         );
-    } else if (name === "schedule") checkSchedule(args);
-    else if (name === "private_reply") {
+    } else if (name === "private_reply") {
       fields(args, ["source_message_id", "channel", "text"]);
       requireValid(
         liveIds.has(args.source_message_id) &&

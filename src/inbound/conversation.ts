@@ -61,11 +61,17 @@ export async function prepareDelivery(
   return input;
 }
 
+export function hasConversationContext(raw: any): boolean {
+  // An empty, current projection also supersedes the ordinary snapshot.
+  return Boolean(raw?._inkboxConversation &&
+    (!raw._inkboxBackground || backgrounds.has(raw._inkboxBackground)));
+}
+
 export function takeBackground(raw: any) {
   const id = raw?._inkboxBackground;
   if (!id) return;
   const text = backgrounds.get(id);
   backgrounds.delete(id);
-  if (!text) throw new Error("Conversation context expired.");
+  // Delayed turns can outlive a snapshot. Keep the authorized live input and native session.
   return text;
 }

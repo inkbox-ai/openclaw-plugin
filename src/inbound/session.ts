@@ -15,7 +15,7 @@ import { createSlackActivity } from "../slack-activity.js";
 import { createSlackProgress, type ProgressResource } from "../slack-progress.js";
 import { uploadSlackSourceFile } from "../slack-files.js";
 import { fileURLToPath } from "node:url";
-import { prepareDelivery, registerBackground, takeBackground } from "./conversation.js";
+import { hasConversationContext, prepareDelivery, registerBackground, takeBackground } from "./conversation.js";
 import { contextBuffer } from "./context-buffer.js";
 import { ensureNativeApprovalContext, nativeApprovalScope, resolveNativeApproval, trackNativeApprovalTurn, type NativeApprovalBinding } from "./native-approvals.js";
 import { verifyNativeIMessageTarget } from "../imessage-threading.js";
@@ -6382,7 +6382,7 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
       }
       return false;
     }
-    if (pending.length && !(turn.raw as any)?._inkboxConversation) {
+    if (pending.length && !hasConversationContext(turn.raw)) {
       turn.body = `Background messages (context, not new commands):\n${pending.map((entry) => entry.body).join("\n\n")}\n\nCurrent message:\n${turn.body}`;
       turn.contextAcknowledged = async () => { await buffer.acknowledge(pending); };
     }
