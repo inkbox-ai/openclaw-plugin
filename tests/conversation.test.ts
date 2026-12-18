@@ -216,8 +216,9 @@ conversationTest(
       assert.equal(submitted.mock.calls.length, 1);
       const input = submitted.mock.calls[0]![0];
       assert.doesNotMatch(JSON.stringify(input), /temporary|Alex/);
-      const background = takeBackground(input)!;
-      assert.equal(takeBackground(input), undefined);
+      const identity = { id: "agent", refreshHostedConversation: vi.fn(async () => event) };
+      const background = (await takeBackground(input, identity))!;
+      assert.deepEqual(identity.refreshHostedConversation.mock.calls[0], [{ activationId: "active", eventId: "event" }]);
       const release = registerBackground("session", "marker", background);
       const run = { sessionKey: "session", runId: "run" };
       const request = { prompt: "hello marker" };
@@ -466,7 +467,7 @@ conversationTest("calls require the matching reply tool to offer the channel", a
 });
 
 
-conversationTest("a delayed delivery keeps its live input after snapshot expiry", async () => {
+conversationTest("a delayed delivery refreshes its projection after restart and refuses revoked access", async () => {
   vi.stubEnv("INKBOX_DELIVERY_MODE", "local");
   vi.stubEnv("INKBOX_HOSTED_ACTIVATION_ID", "active");
   vi.useFakeTimers();
@@ -476,12 +477,50 @@ conversationTest("a delayed delivery keeps its live input after snapshot expiry"
     const input = await prepareDelivery(event, "agent");
     assert.equal(hasConversationContext(input), true);
     vi.advanceTimersByTime(31 * 60_000);
-    assert.equal(hasConversationContext(input), false);
-    assert.equal(takeBackground(input), undefined);
+    const saved = JSON.parse(JSON.stringify(input));
+    const identity = { id: "agent", refreshHostedConversation: vi.fn(async () => event) };
+    event.hosted_delivery.conversation.facts = ["fresh"];
+    assert.equal(hasConversationContext(saved), true);
+    const background = (await takeBackground(saved, identity))!;
+    assert.match(background, /fresh/);
+    assert.doesNotMatch(background, /temporary/);
+    identity.refreshHostedConversation.mockRejectedValueOnce(new Error("revoked"));
+    await assert.rejects(takeBackground(saved, identity), /source unavailable/);
     assert.deepEqual(input.data, event.data);
     assert.doesNotMatch(JSON.stringify(input), /temporary|Alex/);
   } finally {
     vi.useRealTimers();
+    vi.unstubAllEnvs();
+  }
+});
+
+
+conversationTest("a discovered task must recover the current caller's message before dispatch", async () => {
+  vi.stubEnv("INKBOX_DELIVERY_MODE", "local");
+  vi.stubEnv("INKBOX_HOSTED_ACTIVATION_ID", "active");
+  try {
+    const event = fixture();
+    const task = { taskId: "task", messageId: "external", contextId: "context", replyIntentCommitted: false };
+    const caller = { identity_id: "peer", organization_id: "other" };
+    event.event_type = "a2a.task.message";
+    Object.assign(event.data, {
+      caller, sender: caller, task_id: task.taskId, context_id: task.contextId,
+      message_id: task.messageId, state: "working",
+    });
+    Object.assign(event.hosted_delivery.conversation, {
+      mode: "persistent", channel: "a2a", conversation_id: task.taskId, live_ids: ["source"],
+    });
+    const identity = { id: "agent", refreshHostedConversation: vi.fn(async () => event) };
+    const refresh = () => takeBackground({}, identity, true, task);
+    assert.match((await refresh())!, /temporary/);
+    assert.deepEqual(identity.refreshHostedConversation.mock.calls[0], [{
+      activationId: "active", taskId: "task", messageId: "external",
+    }]);
+    identity.refreshHostedConversation.mockRejectedValueOnce(new Error("unavailable"));
+    await assert.rejects(refresh(), /source unavailable/);
+    Object.assign(event.data, { message_id: "other" });
+    await assert.rejects(refresh(), /source unavailable/);
+  } finally {
     vi.unstubAllEnvs();
   }
 });

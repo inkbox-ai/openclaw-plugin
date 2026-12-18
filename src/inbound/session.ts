@@ -63,6 +63,7 @@ import {
   type ActiveA2ATurn,
 } from "../a2a-context.js";
 import {
+  fenceA2ASubmission,
   fenceA2AReplyIntent,
   readA2ARegistry,
   refreshA2ARegistryData,
@@ -81,6 +82,7 @@ import {
 } from "../a2a-progress.js";
 import { findDelegationByTask } from "../a2a-delegations.js";
 import {
+  fenceHostedCallSubmission,
   hostedCallRegistryKey,
   readHostedCallRegistry,
   writeHostedCallRegistryEntry,
@@ -401,6 +403,8 @@ function hostedSmsRecoveryPhase(
   | { phase: "correction"; reason: "pre_send_validation" | "content_rejected" }
   | { phase: "terminal" } {
   const attempts = entry.smsAttempts ?? [];
+  if (entry.submittedPhase === "correction" || (entry.submittedPhase && !attempts.length))
+    return { phase: "terminal" };
   if (attempts.length === 0) return { phase: "initial" };
   if (
     attempts.length === 1 &&
@@ -2549,6 +2553,7 @@ async function dispatchInboundTurn(
     // Throw unless the host confirms the agent ran and the session was recorded.
     confirmDispatch?: boolean;
     a2aContext?: ActiveA2ATurn;
+    fenceSubmission?: () => Promise<void>;
     hostedSmsSettlement?: {
       accountId: string;
       callId: string;
@@ -2559,10 +2564,12 @@ async function dispatchInboundTurn(
     };
   },
 ): Promise<void> {
-  const background = takeBackground(opts.turn.raw);
+  const needsContext = hasConversationContext(opts.turn.raw) || Boolean(
+    opts.a2aContext && localDeliveryMode() && process.env.INKBOX_HOSTED_ACTIVATION_ID,
+  );
   const core = opts.channelRuntime;
   if (!core?.inbound?.dispatchReply) {
-    if (background) throw new Error("Conversation runtime unavailable.");
+    if (needsContext) throw new Error("Conversation runtime unavailable.");
     if (opts.turn.companionReply || opts.confirmDispatch) throw new Error("OpenClaw channelRuntime is unavailable for confirmed delivery.");
     opts.logger?.warn?.(
       "Inkbox inbound event received, but OpenClaw channelRuntime is unavailable; dropping event.",
@@ -2694,7 +2701,7 @@ async function dispatchInboundTurn(
     message: {
       inboundEventKind: opts.turn.nativeEventKind,
       body,
-      bodyForAgent: background || messagingTurn || silentSendCapture ? `${opts.turn.body}\n\n${opts.turn.mode === "slack" ? SLACK_REPLY_STYLE + "\n\n" : ""}${approvalMarker}` : opts.turn.body,
+      bodyForAgent: needsContext || messagingTurn || silentSendCapture ? `${opts.turn.body}\n\n${opts.turn.mode === "slack" ? SLACK_REPLY_STYLE + "\n\n" : ""}${approvalMarker}` : opts.turn.body,
       rawBody: opts.turn.rawText ?? opts.turn.body,
       commandBody: opts.turn.commandAuthorized === false ? "" : opts.turn.rawText ?? opts.turn.body,
       envelopeFrom: opts.turn.fromLabel,
@@ -2848,7 +2855,7 @@ async function dispatchInboundTurn(
   };
   const releaseApprovalTurn = trackNativeApprovalTurn(core, approvalBinding);
   const releaseReplyCapture = opts.replyCapture?.trackNativeRun();
-  const releaseBackground = background ? registerBackground(effectiveSessionKey, approvalMarker, background) : undefined;
+  let releaseBackground: (() => void) | undefined;
   let releaseNativeSource: (() => void) | undefined;
   const acknowledgeBackgroundContext = async () => {
     try { await opts.turn.contextAcknowledged?.(); }
@@ -2857,6 +2864,16 @@ async function dispatchInboundTurn(
   try {
     releaseNativeSource = opts.turn.nativeSource ? await acquireNativeSource(effectiveSessionKey, opts.turn.nativeSource, opts.dispatchAbortSignal ?? opts.abortSignal) : undefined;
     await opts.turn.companionValidateBeforeDispatch?.();
+    const background = needsContext
+      ? await takeBackground(opts.turn.raw, await opts.runtime.getIdentity(), opts.account.config.includeContactMemories, opts.a2aContext)
+      : undefined;
+    if (background) releaseBackground = registerBackground(effectiveSessionKey, approvalMarker, background);
+    if (background !== undefined || hasConversationContext(opts.turn.raw)) {
+      const signal = opts.dispatchAbortSignal ?? opts.abortSignal;
+      signal?.throwIfAborted();
+      await opts.fenceSubmission?.();
+      signal?.throwIfAborted();
+    }
     const result = await core.inbound.dispatchReply({
       cfg: dispatchCfg as any,
       channel: "inkbox",
@@ -4905,6 +4922,7 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
       message_id: caller.messageId,
       caller: caller.caller,
       parts: caller.parts,
+      ...(data._inkboxBackground ? { _inkboxBackground: data._inkboxBackground } : {}),
     };
   }
 
@@ -5362,6 +5380,7 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
         activeCalls,
         dispatchAbortSignal: controller.signal,
         a2aContext: context,
+        fenceSubmission: () => fenceA2ASubmission(key),
         onSessionKeyResolved: (sessionKey) => {
           if (progressIntervalSeconds <= 0) return;
           progressSupervisor = acquireA2AProgressSupervisor({
@@ -5622,6 +5641,7 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
         const existing = (await readA2ARegistry())[key];
         if (existing) {
           if (existing.state === "finalized") return;
+          if (existing.data._inkboxBackground) normalized._inkboxBackground = existing.data._inkboxBackground;
           const refreshed = await refreshA2ARegistryData(key, normalized);
           if (!refreshed || refreshed.state === "finalized") return;
           if (refreshed.progress?.acknowledgement !== "delivered") {
@@ -5708,6 +5728,7 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
               if (
                 !current ||
                 current.state === "finalized" ||
+                current.nativeSubmitted ||
                 current.replyIntentFenced
               ) return;
               await writeA2ARegistry(key, normalized, current.state);
@@ -5913,6 +5934,7 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
             ...opts,
             activeCalls,
             turn: hostedTurn,
+            fenceSubmission: () => fenceHostedCallSubmission(key, phase),
             replyOptionsOverride: {
               sourceReplyDeliveryMode: "automatic",
               bootstrapContextMode: "lightweight",
@@ -5959,7 +5981,6 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
             : "The first turn made no send. Fulfill the commitment exactly as written; preserve every required fact, literal code, marker, and wording constraint.";
         const correctionTurn: InkboxInboundTurn = {
           ...turn,
-          raw: { ...event, _inkboxBackground: undefined },
           body: [
             `[inkbox:voice_call_correction call_id=${call.id}${renderIdentityMarker(opts.account)} | ${renderContactMarker(contact)}]`,
             "The previous hosted-call reconciliation did not complete its required SMS follow-up.",
@@ -6093,7 +6114,7 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
         });
         return;
       }
-      const replayEvent = recovery.phase === "correction" ? existing!.event : event;
+      const replayEvent = recovery.phase === "correction" || hasConversationContext(existing?.event) ? existing!.event : event;
       await writeHostedCallRegistryEntry({
         accountId: opts.account.accountId,
         callId,

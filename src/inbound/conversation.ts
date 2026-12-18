@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { persistentConversation } from "../conversation.js";
 import { localDeliveryMode } from "./inbound-events.js";
 
@@ -39,39 +38,39 @@ export function conversationGate(event: Input, run: Run) {
     return { outcome: "block" as const, reason: "Conversation context unavailable." };
 }
 
-// Only the opaque reference can reach a delayed delivery journal.
-const backgrounds = new Map<string, string>();
+// Only a source reference may survive queueing and process restarts.
 export async function prepareDelivery(
   event: Record<string, any>,
   identity: string,
   includeMemories = true,
 ) {
   if (!localDeliveryMode()) throw new Error("Expected a hosted delivery.");
-  const { context } = await persistentConversation(event, identity, includeMemories);
+  const { reference } = await persistentConversation(event, identity, includeMemories);
   const input = structuredClone(event);
   delete input.hosted_delivery.conversation;
-  delete input._inkboxBackground;
   input._inkboxConversation = true;
-  if (context) {
-    const id = randomUUID();
-    backgrounds.set(id, context);
-    input._inkboxBackground = id;
-    setTimeout(() => backgrounds.delete(id), 30 * 60_000).unref();
-  }
+  input._inkboxBackground = reference;
   return input;
 }
 
 export function hasConversationContext(raw: any): boolean {
-  // An empty, current projection also supersedes the ordinary snapshot.
-  return Boolean(raw?._inkboxConversation &&
-    (!raw._inkboxBackground || backgrounds.has(raw._inkboxBackground)));
+  return Boolean(raw?._inkboxConversation || raw?._inkboxBackground);
 }
 
-export function takeBackground(raw: any) {
-  const id = raw?._inkboxBackground;
-  if (!id) return;
-  const text = backgrounds.get(id);
-  backgrounds.delete(id);
-  // Delayed turns can outlive a snapshot. Keep the authorized live input and native session.
-  return text;
+export async function takeBackground(
+  raw: any,
+  identity: { id: string },
+  includeMemories = true,
+  task?: { taskId: string; messageId: string; contextId: string },
+): Promise<string | undefined> {
+  const reference = raw?._inkboxBackground;
+  if (!localDeliveryMode() || (!reference && (!task || raw?._inkboxConversation)))
+    throw new Error("Conversation source unavailable.");
+  const sdk = "@inkbox/sdk/conversation";
+  const { refreshConversation } = await import(sdk);
+  const event = await refreshConversation(identity, process.env.INKBOX_HOSTED_ACTIVATION_ID, {
+    reference,
+    task,
+  });
+  if (event) return (await persistentConversation(event, identity.id, includeMemories)).context;
 }
