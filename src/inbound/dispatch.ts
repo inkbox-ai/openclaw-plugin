@@ -61,6 +61,7 @@ function isExplicitOutboundCallEnded(parsed: any): boolean {
 }
 
 export interface InboundHandlers {
+  prepareConversation?(event: Record<string, any>): Promise<Record<string, any>>;
   onTranscription?(event: Record<string, any>): Promise<void> | void;
   onWhatsApp?(event: Record<string, any>): Promise<void>;
   onSlack?(event: Record<string, any>): Promise<void>;
@@ -149,6 +150,11 @@ export async function dispatchInbound(
     "event_type" in parsed &&
     typeof (parsed as { event_type: unknown }).event_type === "string"
   ) {
+    const delivery = (parsed as any).hosted_delivery;
+    if (delivery && typeof delivery === "object" && "conversation" in delivery && handlers.prepareConversation) {
+      const live = await handlers.prepareConversation(parsed as Record<string, any>);
+      return dispatchInbound(live, handlers, allowedContactIds, meta);
+    }
     const eventType = (parsed as { event_type: string }).event_type;
     if (eventType === TRANSCRIPTION_FINISHED) {
       await handlers.onTranscription?.(parsed);

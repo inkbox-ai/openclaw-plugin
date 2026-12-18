@@ -1005,6 +1005,12 @@ export function createCompanionReceiver(opts: {
       if (m.phase !== "ordinary" && (reply.connectionId !== route.connectionId || reply.slackConversationId !== route.conversationId)) throw new Error("Slack reply scope changed.");
       reply = { ...reply, connectionId: route.connectionId, slackConversationId: route.conversationId, threadTs: route.threadTs, slackRoute: route };
     }
+    // The snapshot still verifies the sponsor and reply route. Only the live
+    // message belongs in the transcript when history is supplied separately.
+    if (job.event._inkboxConversation) {
+      body = "";
+      voiceNoteInSnapshot = false;
+    }
     const mentioned = m.channel === "whatsapp" ? await renderWhatsAppMentions(opts.runtime, message, opts.config.identity ?? "agent") : undefined;
     if (!body) {
       if (message.body_state === "truncated" || message.body_state === "unavailable" || message.body_truncated === true ||

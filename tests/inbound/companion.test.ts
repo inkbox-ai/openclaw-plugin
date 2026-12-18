@@ -359,6 +359,16 @@ describe("Companion host boundary", () => {
     await dispatchInbound(failed, s.bridge.handlers);
     expect(s.dispatchReply).toHaveBeenCalledTimes(1);
   });
+  it("uses the verified sponsor but keeps separately supplied history outside the live turn", async () => {
+    const s = setup();
+    await dispatchInbound({ ...event(), _inkboxConversation: true }, s.bridge.handlers);
+    await settle(s.bridge);
+    expect(s.api.loadInitialization).toHaveBeenCalledOnce();
+    expect(s.dispatchReply).toHaveBeenCalledOnce();
+    const message = s.dispatchReply.mock.calls[0]![0].ctxPayload.message.bodyForAgent;
+    expect(message).toContain("Sponsor follow-up");
+    expect(message).not.toContain("Fred (history)");
+  });
   it("uses the saved reply anchor without rereading activation authorization", async () => {
     const s = setup();
     await dispatchInbound(event(), s.bridge.handlers); await settle(s.bridge);

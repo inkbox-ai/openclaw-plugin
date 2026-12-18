@@ -2,6 +2,10 @@
 
 ## 0.2.33 (unreleased)
 
+### Added
+
+- Keep hosted conversation history separate from the live request and support scoped replies and prompt schedules in isolated turns.
+
 ### Fixed
 
 - Avoid reporting a webhook failure when a successful send intentionally ends the turn without a text reply.

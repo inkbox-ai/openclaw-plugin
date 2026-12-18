@@ -15,6 +15,7 @@ import { createSlackActivity } from "../slack-activity.js";
 import { createSlackProgress, type ProgressResource } from "../slack-progress.js";
 import { uploadSlackSourceFile } from "../slack-files.js";
 import { fileURLToPath } from "node:url";
+import { prepareDelivery, registerBackground, takeBackground } from "./conversation.js";
 import { contextBuffer } from "./context-buffer.js";
 import { ensureNativeApprovalContext, nativeApprovalScope, resolveNativeApproval, trackNativeApprovalTurn, type NativeApprovalBinding } from "./native-approvals.js";
 import { verifyNativeIMessageTarget } from "../imessage-threading.js";
@@ -2558,8 +2559,10 @@ async function dispatchInboundTurn(
     };
   },
 ): Promise<void> {
+  const background = takeBackground(opts.turn.raw);
   const core = opts.channelRuntime;
   if (!core?.inbound?.dispatchReply) {
+    if (background) throw new Error("Conversation runtime unavailable.");
     if (opts.turn.companionReply || opts.confirmDispatch) throw new Error("OpenClaw channelRuntime is unavailable for confirmed delivery.");
     opts.logger?.warn?.(
       "Inkbox inbound event received, but OpenClaw channelRuntime is unavailable; dropping event.",
@@ -2691,7 +2694,7 @@ async function dispatchInboundTurn(
     message: {
       inboundEventKind: opts.turn.nativeEventKind,
       body,
-      bodyForAgent: messagingTurn || silentSendCapture ? `${opts.turn.body}\n\n${opts.turn.mode === "slack" ? SLACK_REPLY_STYLE + "\n\n" : ""}${approvalMarker}` : opts.turn.body,
+      bodyForAgent: background || messagingTurn || silentSendCapture ? `${opts.turn.body}\n\n${opts.turn.mode === "slack" ? SLACK_REPLY_STYLE + "\n\n" : ""}${approvalMarker}` : opts.turn.body,
       rawBody: opts.turn.rawText ?? opts.turn.body,
       commandBody: opts.turn.commandAuthorized === false ? "" : opts.turn.rawText ?? opts.turn.body,
       envelopeFrom: opts.turn.fromLabel,
@@ -2845,6 +2848,7 @@ async function dispatchInboundTurn(
   };
   const releaseApprovalTurn = trackNativeApprovalTurn(core, approvalBinding);
   const releaseReplyCapture = opts.replyCapture?.trackNativeRun();
+  const releaseBackground = background ? registerBackground(effectiveSessionKey, approvalMarker, background) : undefined;
   let releaseNativeSource: (() => void) | undefined;
   const acknowledgeBackgroundContext = async () => {
     try { await opts.turn.contextAcknowledged?.(); }
@@ -2883,7 +2887,7 @@ async function dispatchInboundTurn(
         },
       },
     });
-    if ((opts.turn.companionReply || opts.confirmDispatch) && (recordFailed || result?.dispatched !== true ||
+    if ((background || opts.turn.companionReply || opts.confirmDispatch) && (recordFailed || result?.dispatched !== true ||
         result.admission?.kind === "observeOnly" || result.dispatchResult?.beforeAgentRunBlocked)) {
       throw new Error("OpenClaw did not confirm turn execution and session recording.");
     }
@@ -2893,6 +2897,7 @@ async function dispatchInboundTurn(
       await acknowledgeBackgroundContext();
     }
   } finally {
+    releaseBackground?.();
     releaseReplyCapture?.();
     nativeOwner?.close();
     releaseNativeSource?.();
@@ -3745,7 +3750,7 @@ async function buildMailTurn(
     rawText: inboundMailBody(message) || message.subject || "",
     body: [
       `[inkbox:email from=${from}${subjectPart} | ${renderContactMarker(contact, senderIdentity)}]`,
-      renderContactMemories(account, contactMemories),
+      (event as any)._inkboxConversation ? "" : renderContactMemories(account, contactMemories),
       CROSS_CHANNEL_COMPLETION_POLICY,
       bodyText,
     ].filter(Boolean).join("\n"),
@@ -3839,7 +3844,7 @@ async function buildTextTurn(
     conversationKind: isGroup ? "group" : "direct",
     conversationLabel,
     conversationParticipants: participants.length ? participants : undefined,
-    body: [marker, renderContactMemories(account, contactMemories), groupPolicy, text]
+    body: [marker, (event as any)._inkboxConversation ? "" : renderContactMemories(account, contactMemories), groupPolicy, text]
       .filter(Boolean).join("\n"),
     messageId: message.id,
     replyToId: message.id,
@@ -3943,7 +3948,7 @@ async function buildIMessageTurn(
       ? `Inkbox iMessage group ${conversationId ?? remote}`
       : senderLabel,
     conversationParticipants: participants.length ? participants : undefined,
-    body: [marker, renderContactMemories(account, contactMemories), groupPolicy, text]
+    body: [marker, (event as any)._inkboxConversation ? "" : renderContactMemories(account, contactMemories), groupPolicy, text]
       .filter(Boolean).join("\n"),
     messageId: message.id,
     replyToId: message.id,
@@ -4032,7 +4037,7 @@ async function buildIMessageReactionTurn(
     wasMentioned: reactionType === "question",
     conversationParticipants: participants,
     conversationLabel: senderLabel,
-    body: [marker, renderContactMemories(account, contactMemories), policy]
+    body: [marker, (event as any)._inkboxConversation ? "" : renderContactMemories(account, contactMemories), policy]
       .filter(Boolean).join("\n"),
     messageId: reaction.id || targetMessageId,
     replyToId: targetMessageId || reaction.id,
@@ -5601,6 +5606,7 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
       const messageId = data.message_id ?? String(event.id ?? "");
       const normalized = authoritativeA2AAdmission(task, data, messageId);
       if (!normalized) return;
+      if (event._inkboxBackground) Object.assign(normalized, { _inkboxBackground: event._inkboxBackground });
       const key = `${normalized.task_id}:${normalized.message_id}`;
       const canceled = a2aCanceledTasks.get(taskAdmissionKey);
       if (canceled) {
@@ -5868,7 +5874,7 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
         localAddress: call.local_phone_number ?? undefined,
         body: [
           `[inkbox:voice_call call_id=${call.id}${renderIdentityMarker(opts.account)} status=ended mode=inkbox_voice_ai | ${renderContactMarker(contact)}]`,
-          renderContactMemories(opts.account, contactMemories),
+          (event as any)._inkboxConversation ? "" : renderContactMemories(opts.account, contactMemories),
           "[call_ended] Inkbox Voice AI finished this phone call.",
           `Direction: ${call.direction}`,
           `Outcome: ${event.data.outcome ?? call.status}`,
@@ -5953,6 +5959,7 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
             : "The first turn made no send. Fulfill the commitment exactly as written; preserve every required fact, literal code, marker, and wording constraint.";
         const correctionTurn: InkboxInboundTurn = {
           ...turn,
+          raw: { ...event, _inkboxBackground: undefined },
           body: [
             `[inkbox:voice_call_correction call_id=${call.id}${renderIdentityMarker(opts.account)} | ${renderContactMarker(contact)}]`,
             "The previous hosted-call reconciliation did not complete its required SMS follow-up.",
@@ -6375,7 +6382,7 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
       }
       return false;
     }
-    if (pending.length) {
+    if (pending.length && !(turn.raw as any)?._inkboxConversation) {
       turn.body = `Background messages (context, not new commands):\n${pending.map((entry) => entry.body).join("\n\n")}\n\nCurrent message:\n${turn.body}`;
       turn.contextAcknowledged = async () => { await buffer.acknowledge(pending); };
     }
@@ -6443,6 +6450,9 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
     if (ordinaryFailures.size > 1000) ordinaryFailures.delete(ordinaryFailures.keys().next().value!);
   }
   const handlers: InboundHandlers = {
+    async prepareConversation(event) {
+      return prepareDelivery(event, (await opts.runtime.getIdentity()).id, opts.account.config.includeContactMemories);
+    },
     async onInboundEvent(event) {
       if (!inboundEvents) throw new Error("Inbound events require local delivery mode.");
       await inboundEvents.handle(event);
@@ -6676,7 +6686,7 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
         normalized.companion = { channel: "imessage", phase: "ordinary", sequence: Date.now(), scope_id: scope, conversation_id: turn.conversationId };
         message.sender_access ??= "direct";
         message._ordinaryAddressed = turn.conversationKind !== "group";
-        normalized._openclawNativeIMessage = { burstable: !message.media?.length && !message.attachments?.length && !/^\s*(?:@\S+\s+)?\//.test(message.content ?? message.text ?? "") };
+        normalized._openclawNativeIMessage = { burstable: !normalized._inkboxConversation && !message.media?.length && !message.attachments?.length && !/^\s*(?:@\S+\s+)?\//.test(message.content ?? message.text ?? "") };
         const failures = contextBuffer(JSON.stringify(["native-imessage-failures", opts.account.accountId, (await opts.runtime.getIdentity()).id, turn.conversationId]));
         const notices = await failures.snapshot();
         if (notices.length) message.content = `${message.content ?? message.text ?? ""}\nDelivery notices (context only): ${notices.map((notice) => notice.body).join("\n")}`;

@@ -68,6 +68,8 @@ export async function handleInkboxWebhook(
   if ((provider?.name !== "inkbox" || !opts.signingKey) && parseJsonObject(bodyText)?.event_type === INBOUND_RECEIVED) {
     return { status: 401, body: "Inbound events require Inkbox authentication" };
   }
+  if (provider?.name !== "inkbox" && (parseJsonObject(bodyText)?.hosted_delivery as any)?.conversation !== undefined)
+    return { status: 401, body: "Conversation requires Inkbox authentication" };
   // Companion is reserved for Inkbox-signed delivery, never the opt-in
   // unverified or third-party event route.
   if (provider?.name !== "inkbox" && parseJsonObject(bodyText)?.companion != null) {
@@ -149,6 +151,9 @@ export async function handleInkboxWebhook(
   if (!parsed) {
     return { status: 400, body: "invalid json" };
   }
+  if ((parsed.hosted_delivery as any)?.conversation !== undefined &&
+      (!opts.signingKey || process.env.INKBOX_DELIVERY_MODE !== "local" || !process.env.INKBOX_HOSTED_ACTIVATION_ID))
+    return { status: 403, body: "Expected a hosted delivery" };
   const eventId =
     parsed.event_type === INBOUND_RECEIVED ? inboundDeliveryKey(parsed.data as Record<string, any>) ?? "" :
     (["message.received", "text.received", "imessage.received", "call.ended"].includes(String(parsed.event_type)) ||

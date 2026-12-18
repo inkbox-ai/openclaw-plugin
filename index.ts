@@ -3,6 +3,7 @@ import { recordInkboxReplyLifecycle } from "./src/reply-capture.js";
 import { bindNativeSourceRun, guardNativeSourceTool, recordNativeSourceProgress } from "./src/native-source.js";
 import { bindNativeOwner, settleNativeOwner, guardRetiredNativeRun } from "./src/native-owner.js";
 import { bindSilentSendCaptureToRun, recordSilentSendModelStarted, replyRequiredParams, recordSilentSendBeforeToolCall, recordSilentSendAfterToolCall, reconcileSilentSendAgentEnd } from "./src/silent-send-capture.js";
+import { conversationGate, conversationPrompt } from "./src/inbound/conversation.js";
 import { bindNativeApprovalTurnToRun, markNativeConversationReset } from "./src/inbound/native-approvals.js";
 import {
   defineChannelPluginEntry,
@@ -176,7 +177,9 @@ function registerInkboxTools(api: any): void {
   registerSlackTools(api, runtime, resolveCfg);
 }
 
+
 function registerHostedCallSettlementHooks(api: any): void {
+  api.on("before_prompt_build", conversationPrompt);
   api.registerAgentEventSubscription({
     id: "inkbox-reply-outcomes",
     streams: ["lifecycle"],
@@ -194,6 +197,8 @@ function registerHostedCallSettlementHooks(api: any): void {
     );
   });
   api.on("before_agent_run", async (event: any, context: any) => {
+    const blocked = conversationGate(event, context);
+    if (blocked) return blocked;
     bindToolRunSession(context);
     bindNativeSourceRun(event, context);
     const ownerDecision = await bindNativeOwner(event, context);
