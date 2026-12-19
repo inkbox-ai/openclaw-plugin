@@ -16,6 +16,9 @@ export interface A2ARegistryData {
   parts?: Array<Record<string, unknown>>;
   _inkboxBackground?: string;
   _inkboxActivation?: string;
+  _inkboxReceipt?: string;
+  _inkboxRefreshDeadline?: number;
+  _inkboxHandoffFailed?: boolean;
 }
 
 export interface A2ARegistryEntry {

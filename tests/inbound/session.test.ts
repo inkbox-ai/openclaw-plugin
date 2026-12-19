@@ -1609,6 +1609,69 @@ describe("createInkboxSessionBridge", () => {
     }
   });
 
+  it.for(["old-first", "new-first", "expired", "fenced"])("recovers only the latest managed A2A receipt (%s)", async (mode, t) => {
+    const sdk = "@inkbox/sdk/conversation";
+    await import(sdk).catch((error) => {
+      if (error.code === "ERR_PACKAGE_PATH_NOT_EXPORTED" || /Missing ".\/conversation" specifier/.test(error.message))
+        return t.skip();
+      throw error;
+    });
+    vi.stubEnv("INKBOX_DELIVERY_MODE", "local");
+    vi.stubEnv("INKBOX_HOSTED_ACTIVATION_ID", "active");
+    const { runtime, a2aReply } = createRuntime();
+    const channelRuntime = createChannelRuntime("Done");
+    const events = ["old", "retry"].map((id) => ({
+      id, event_type: "a2a.task.message",
+      data: { task_id: "task-retry", context_id: "context-retry", message_id: `message-${id}` },
+    }));
+    const read = vi.fn(async () => ({
+      ...events[1], hosted_delivery: { version: 1, activation_id: "active", event_id: "retry", starts_agent: true },
+    }));
+    runtime.getIdentity.mockResolvedValue(Object.assign(await runtime.getIdentity(), { refreshHostedConversation: read }));
+    for (const event of events) {
+      const data = { ...event.data, _inkboxActivation: "active", _inkboxReceipt: event.id,
+        _inkboxRefreshDeadline: Date.now() + (mode === "expired" ? -1 : 60_000) };
+      a2aRegistryMock.entries[`task-retry:${data.message_id}`] = {
+        data, taskId: data.task_id, contextId: data.context_id, messageId: data.message_id,
+        state: "queued", nativeSubmitted: mode === "fenced" && event.id === "retry",
+      };
+    }
+    const bridge = createInkboxSessionBridge({
+      cfg: {}, externalAdmission: true,
+      account: { accountId: "default", config: { identity: "smoke-agent" } } as any,
+      runtime: runtime as any, channelRuntime,
+    });
+    try {
+      await flushMicrotasks(20);
+      expect(read).not.toHaveBeenCalled();
+      expect(await bridge.resumeA2A({ ...events[1], id: "other" })).toBe(false);
+      const order = mode === "new-first" ? [1, 0] : [0, 1];
+      const results = await Promise.all(order.map((i) => bridge.resumeA2A(events[i])));
+      expect(results).toEqual([true, mode !== "fenced"]);
+      await bridge.handlers.onA2A?.(events[1]);
+      await vi.waitFor(() => expect(a2aRegistryMock.entries["task-retry:message-old"].state).toBe("finalized"));
+      if (mode === "fenced") {
+        expect(await bridge.deliveryState(events[1])).toBe("uncertain");
+        expect(a2aReply).not.toHaveBeenCalled();
+      } else {
+        await vi.waitFor(() => expect(a2aRegistryMock.entries["task-retry:message-retry"].state).toBe("finalized"));
+        if (mode === "expired") {
+          expect(a2aReply).toHaveBeenCalledOnce();
+          expect(a2aReply).toHaveBeenCalledWith("task-retry", expect.objectContaining({
+            intent: "fail", expectedCallerMessageId: "message-retry",
+          }));
+        } else {
+          expect(read).toHaveBeenCalledOnce();
+          expect(read).toHaveBeenCalledWith({ activationId: "active", taskId: "task-retry", messageId: "message-retry" });
+        }
+      }
+      expect(channelRuntime.inbound.dispatchReply).toHaveBeenCalledTimes(mode.endsWith("first") ? 1 : 0);
+    } finally {
+      await bridge.shutdownA2A();
+      vi.unstubAllEnvs();
+    }
+  });
+
   it.for([503, 410])("keeps hosted A2A queued until a context decision (%i)", async (status, t) => {
     const sdk = "@inkbox/sdk/conversation";
     await import(sdk).catch((error) => {
@@ -1644,7 +1707,9 @@ describe("createInkboxSessionBridge", () => {
         expect(a2aRegistryMock.entries[key]?.state).toBe("queued");
         expect(await bridge.deliveryState(event)).toBe("pending");
         await bridge.shutdownA2A();
+        expect(a2aReply).not.toHaveBeenCalled();
         bridge = open();
+        expect(await bridge.resumeA2A(event)).toBe(true);
         for (let i = 2; i <= 3; i++) {
           await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(i));
           expect(channelRuntime.inbound.dispatchReply).not.toHaveBeenCalled();
@@ -1855,6 +1920,7 @@ describe("createInkboxSessionBridge", () => {
     });
     expect(a2aReply).toHaveBeenCalledWith("task-1", {
       intent: "progress",
+      messageId: expect.stringMatching(/^[a-f0-9]{64}$/),
       text: "Task task-1 received. Work is queued and starting. Expect progress updates about every 3 minutes.",
     });
   });
@@ -2592,6 +2658,7 @@ describe("createInkboxSessionBridge", () => {
       await flushMicrotasks(30);
       expect(a2aReply).toHaveBeenCalledWith("task-disabled-progress", {
         intent: "progress",
+        messageId: expect.stringMatching(/^[a-f0-9]{64}$/),
         text: "Task task-disabled-progress received. Work is queued and starting. Periodic progress updates are disabled.",
       });
       expect(a2aRegistryMock.entries[
@@ -2659,6 +2726,7 @@ describe("createInkboxSessionBridge", () => {
       await flushMicrotasks(30);
       expect(a2aReply).toHaveBeenCalledWith("task-progress", {
         intent: "progress",
+        messageId: expect.stringMatching(/^[a-f0-9]{64}$/),
         text: expect.stringContaining("about every 1 minute"),
       });
 
@@ -2666,6 +2734,7 @@ describe("createInkboxSessionBridge", () => {
       await flushMicrotasks(30);
       expect(a2aReply).toHaveBeenCalledWith("task-progress", {
         intent: "progress",
+        messageId: expect.stringMatching(/^[a-f0-9]{64}$/),
         text: "I am reviewing the requested calculation. (60s elapsed)",
       });
 
@@ -3517,6 +3586,40 @@ describe("createInkboxSessionBridge", () => {
     expect(a2aRegistryMock.writes).toHaveLength(writesAfterShutdown);
   });
 
+  it("reuses the same progress identity when a restart cannot see the previous POST", async () => {
+    const { runtime, a2aReply } = createRuntime();
+    const event = {
+      id: "event-retry", event_type: "a2a.task.created",
+      data: { task_id: "task-retry", context_id: "context-retry", message_id: "message-retry" },
+    };
+    let pending: typeof a2aRegistryMock.entries;
+    a2aReply.mockImplementationOnce(async () => {
+      pending = structuredClone(a2aRegistryMock.entries);
+      throw new Error("lost response");
+    });
+    const open = (a2aProgressIntervalSeconds: number) => createInkboxSessionBridge({
+      cfg: {}, runtime: runtime as any, channelRuntime: createChannelRuntime("Done"),
+      account: { accountId: "default", config: { identity: "smoke-agent", a2aProgressIntervalSeconds } } as any,
+    });
+    const original = open(60);
+    await original.handlers.onA2A?.(event);
+    await vi.waitFor(() => expect(pending).toBeDefined());
+    await original.shutdownA2A();
+    a2aRegistryMock.entries = pending!;
+    const recovered = open(180);
+    try {
+      await recovered.catchUpA2A();
+      await vi.waitFor(() => {
+        const attempts = a2aReply.mock.calls.filter(([, reply]) => reply.intent === "progress");
+        expect(attempts).toHaveLength(2);
+        expect(attempts[0][1].messageId).toMatch(/^[a-f0-9]{64}$/);
+        expect(attempts[1]).toEqual(attempts[0]);
+      });
+    } finally {
+      await recovered.shutdownA2A();
+    }
+  });
+
   it("retries a persisted acknowledgement during restart catch-up", async () => {
     let releaseMain!: () => void;
     const { runtime, a2aReply } = createRuntime();
@@ -3559,6 +3662,7 @@ describe("createInkboxSessionBridge", () => {
     await flushMicrotasks(30);
     expect(a2aReply).toHaveBeenCalledWith("task-restart-retry", {
       intent: "progress",
+      messageId: expect.stringMatching(/^[a-f0-9]{64}$/),
       text: expect.stringContaining("Task task-restart-retry received"),
     });
     expect(a2aRegistryMock.entries["task-restart-retry:message-restart-retry"].progress)
@@ -3617,6 +3721,7 @@ describe("createInkboxSessionBridge", () => {
     expect(a2aReply).toHaveBeenCalledTimes(1);
     expect(a2aReply).toHaveBeenCalledWith("task-progress-restart", {
       intent: "progress",
+      messageId: expect.stringMatching(/^[a-f0-9]{64}$/),
       text: pending,
     });
     expect(a2aRegistryMock.entries["task-progress-restart:message-progress-restart"].progress)
@@ -3700,6 +3805,7 @@ describe("createInkboxSessionBridge", () => {
     expect(a2aReply).toHaveBeenCalledTimes(1);
     expect(a2aReply).toHaveBeenCalledWith("task-progress-follow-up", {
       intent: "progress",
+      messageId: expect.stringMatching(/^[a-f0-9]{64}$/),
       text: expect.stringContaining("Task task-progress-follow-up received"),
     });
     expect(a2aRegistryMock.entries["task-progress-follow-up:message-progress-follow-up-1"]
@@ -4097,6 +4203,7 @@ describe("createInkboxSessionBridge", () => {
     await flushMicrotasks(30);
     expect(a2aReply).toHaveBeenCalledWith("task-retry", {
       intent: "progress",
+      messageId: expect.stringMatching(/^[a-f0-9]{64}$/),
       text: expect.stringContaining("Task task-retry received"),
     });
     expect(a2aRegistryMock.entries["task-retry:message-retry"].progress).toMatchObject({
@@ -4159,8 +4266,10 @@ describe("createInkboxSessionBridge", () => {
     await flushMicrotasks(30);
 
     expect(a2aReply).toHaveBeenCalledTimes(2);
+    expect(a2aReply.mock.calls[0][1].messageId).toBe(a2aReply.mock.calls[1][1].messageId);
     expect(a2aReply).toHaveBeenLastCalledWith("task-spoof", {
       intent: "progress",
+      messageId: expect.stringMatching(/^[a-f0-9]{64}$/),
       text: receipt,
     });
 
