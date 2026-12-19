@@ -3,6 +3,7 @@ import { chmod, mkdir, mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  fenceHostedCallSubmission,
   hostedCallRegistryPath,
   readHostedCallRegistry,
   recordHostedSmsAttemptPending,
@@ -150,4 +151,17 @@ describe("hosted call durable registry", () => {
     expect(raw).not.toContain("Text Alex");
     expect(raw).not.toContain("segment-0-");
   });
+});
+
+it("preserves the call source reference through replay without resubmitting a started phase", async () => {
+  const event = { ...eventFixture(), _inkboxBackground: "ref" };
+  await writeHostedCallRegistryEntry({
+    accountId: "default", callId: "call-1", eventId: event.id, event, state: "running",
+  });
+  const key = "default:call-1";
+  expect((await readHostedCallRegistry())[key]?.event).toHaveProperty("_inkboxBackground", "ref");
+  await fenceHostedCallSubmission(key, "initial");
+  await expect(fenceHostedCallSubmission(key, "initial")).rejects.toThrow();
+  await fenceHostedCallSubmission(key, "correction");
+  await expect(fenceHostedCallSubmission(key, "correction")).rejects.toThrow();
 });

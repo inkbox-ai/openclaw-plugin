@@ -608,6 +608,14 @@ The package includes all `skills/*/SKILL.md` files in npm tarballs.
 | `inkbox-credential-use` | Fetching vault credentials or TOTP codes |
 | `inkbox-outreach-sequence` | Multi-step outreach over email/SMS |
 
+## Hosted conversation context
+
+On compatible hosted installations, OpenClaw can use recent conversation history and contact notes as read-only background for the current turn. The incoming message remains a separate request. The plugin does not import the background into your saved chat. If you disable contact memories, those memories are omitted.
+
+An isolated turn can use only the tools available for that delivery. For an incoming agent task, it can read that task and send a worker reply. It cannot start a new task.
+
+Conversation deliveries require an Inkbox SDK with the `@inkbox/sdk/conversation` entry point. Existing deliveries without conversation context continue to work with the current dependency.
+
 ## Development Commands
 
 ```bash

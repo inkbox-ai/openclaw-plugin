@@ -12,6 +12,7 @@ export interface HostedCallRegistryEntry {
   ownerId: string;
   outcome?: string;
   retryable?: boolean;
+  submittedPhase?: "initial" | "correction";
   event: CallEndedWebhookPayload;
   smsAttempts?: HostedSmsJournalEntry[];
   updatedAt: number;
@@ -71,6 +72,7 @@ export function boundedHostedCallReplayEvent(
   return {
     id: boundedString(source.id, 256) ?? `call:${boundedString(call.id, 256) ?? "unknown"}`,
     event_type: "call.ended",
+    ...(source._inkboxBackground ? { _inkboxBackground: source._inkboxBackground } : {}),
     timestamp: boundedString(source.timestamp, 128) ?? new Date().toISOString(),
     data: {
       call: {
@@ -184,6 +186,7 @@ export async function writeHostedCallRegistryEntry(
       (entry.state === "failed" && entry.retryable === true);
     registry[key] = {
       ...entry,
+      submittedPhase: existing?.submittedPhase,
       event: canReplay
         ? boundedHostedCallReplayEvent(entry.event)
         : hostedCallReceiptEvent(entry.event),
@@ -191,6 +194,16 @@ export async function writeHostedCallRegistryEntry(
       ownerId: PROCESS_OWNER_ID,
       updatedAt: now,
     };
+  });
+}
+
+export async function fenceHostedCallSubmission(key: string, phase: "initial" | "correction"): Promise<void> {
+  await mutateHostedCallRegistry((registry, now) => {
+    const entry = registry[key];
+    if (!entry || entry.state !== "running" || entry.submittedPhase === phase || entry.submittedPhase === "correction")
+      throw new Error("Call turn no longer pending.");
+    entry.submittedPhase = phase;
+    entry.updatedAt = now;
   });
 }
 
