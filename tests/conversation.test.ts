@@ -1,6 +1,6 @@
 import { hasConversationContext } from "../src/inbound/conversation.js";
 import { test } from "vitest";
-import { runIsolated } from "../src/conversation.js";
+import { persistentConversation, runIsolated } from "../src/conversation.js";
 import assert from "node:assert/strict";
 
 // Conversation delivery requires the optional SDK entry point.
@@ -283,4 +283,29 @@ test("a scoped run needs its own live binding even with no history", () => {
     release();
   }
   assert.equal(conversationGate(request, run)?.outcome, "block");
+});
+
+conversationTest("rotate on newly visible sources without dropping identical text or changed revisions", async () => {
+  vi.stubEnv("INKBOX_HOSTED_ACTIVATION_ID", "active");
+  try {
+    const event = fixture();
+    const bundle = event.hosted_delivery.conversation;
+    bundle.mode = "persistent";
+    const prepare = () => persistentConversation(event, "agent");
+    const first = await prepare();
+    bundle.facts = ["new hint"];
+    assert.equal((await prepare()).session_key, first.session_key);
+    bundle.history.unshift({ ...bundle.history[0]!, id: "delivered" });
+    const next = await prepare();
+    assert.notEqual(next.session_key, first.session_key);
+    assert.equal(next.context.split('"text":"old"').length, 3);
+    bundle.history[0]!.revision = "edited";
+    bundle.history[0]!.text = "corrected";
+    assert.match((await prepare()).context, /corrected/);
+    assert.notEqual((await prepare()).session_key, next.session_key);
+    bundle.truncated = true;
+    assert.notEqual((await prepare()).session_key, next.session_key);
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });
