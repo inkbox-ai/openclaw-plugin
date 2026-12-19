@@ -1573,6 +1573,42 @@ describe("createInkboxSessionBridge", () => {
     expect(channelRuntime.inbound.dispatchReply).toHaveBeenCalledTimes(1);
   });
 
+  it("retries an ordinary context read and reports revocation before dispatch", async (t) => {
+    const sdk = "@inkbox/sdk/conversation";
+    await import(sdk).catch((error) => {
+      if (error.code === "ERR_PACKAGE_PATH_NOT_EXPORTED" || /Missing ".\/conversation" specifier/.test(error.message))
+        return t.skip();
+      throw error;
+    });
+    vi.stubEnv("INKBOX_DELIVERY_MODE", "local");
+    vi.stubEnv("INKBOX_HOSTED_ACTIVATION_ID", "active");
+    vi.useFakeTimers();
+    try {
+      const { runtime, sendText } = createRuntime();
+      const read = vi.fn().mockRejectedValueOnce({ statusCode: 503 }).mockRejectedValue({ statusCode: 410 });
+      runtime.getIdentity.mockResolvedValue(Object.assign(await runtime.getIdentity(), { refreshHostedConversation: read }));
+      const channelRuntime = createChannelRuntime();
+      const bridge = createInkboxSessionBridge({
+        cfg: {}, externalAdmission: true,
+        account: { accountId: "default", config: { identity: "smoke-agent" } } as any,
+        runtime: runtime as any, channelRuntime,
+      });
+      const event = { ...textWebhookEvent({ text: "hello", conversationId: "thread" }),
+        id: "event", _inkboxConversation: true, _inkboxBackground: JSON.stringify([1, "active", "event", "digest"]) };
+      const pending = bridge.handlers.onText?.(event);
+      await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+      await vi.advanceTimersByTimeAsync(1000);
+      await pending;
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(await bridge.deliveryState(event)).toEqual({ state: "failed", code: "native_dispatch_failed" });
+      expect(channelRuntime.inbound.dispatchReply).not.toHaveBeenCalled();
+      expect(sendText).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllEnvs();
+    }
+  });
+
   it.for([503, 410])("keeps hosted A2A queued until a context decision (%i)", async (status, t) => {
     const sdk = "@inkbox/sdk/conversation";
     await import(sdk).catch((error) => {

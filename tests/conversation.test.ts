@@ -184,7 +184,7 @@ conversationTest(
       const input = submitted.mock.calls[0]![0];
       assert.doesNotMatch(JSON.stringify(input), /temporary|Alex/);
       const identity = { id: "agent", refreshHostedConversation: vi.fn(async () => event) };
-      const background = (await takeBackground(input, identity))!;
+      const { context: background } = (await takeBackground(input, identity))!;
       assert.deepEqual(identity.refreshHostedConversation.mock.calls[0], [{ activationId: "active", eventId: "event" }]);
       const release = registerBackground("session", "marker", background);
       const run = { sessionKey: "session", runId: "run" };
@@ -223,7 +223,9 @@ conversationTest("a delayed delivery refreshes its projection after restart and 
     const identity = { id: "agent", refreshHostedConversation: vi.fn(async () => event) };
     event.hosted_delivery.conversation.facts = ["fresh"];
     assert.equal(hasConversationContext(saved), true);
-    const background = (await takeBackground(saved, identity))!;
+    const { context: background, session_key } = (await takeBackground(saved, identity))!;
+    event.hosted_delivery.conversation.scope_revision = "narrowed";
+    assert.notEqual((await takeBackground(saved, identity))!.session_key, session_key);
     assert.match(background, /fresh/);
     assert.doesNotMatch(background, /temporary/);
     identity.refreshHostedConversation.mockRejectedValueOnce(new Error("revoked"));
@@ -254,7 +256,7 @@ conversationTest("a discovered task must recover the current caller's message be
     });
     const identity = { id: "agent", refreshHostedConversation: vi.fn(async () => event) };
     const refresh = () => takeBackground({}, identity, true, task);
-    assert.match((await refresh())!, /temporary/);
+    assert.match((await refresh())!.context, /temporary/);
     assert.deepEqual(identity.refreshHostedConversation.mock.calls[0], [{
       activationId: "active", taskId: "task", messageId: "external",
     }]);
@@ -265,4 +267,20 @@ conversationTest("a discovered task must recover the current caller's message be
   } finally {
     vi.unstubAllEnvs();
   }
+});
+
+
+test("a scoped run needs its own live binding even with no history", () => {
+  const run = { sessionKey: "agent:main:inkbox:direct:conversation:scope", runId: "live" };
+  const request = { prompt: "marker" };
+  const release = registerBackground(run.sessionKey, "marker", "");
+  try {
+    assert.equal(conversationGate(request, run)?.outcome, "block");
+    assert.equal(conversationPrompt(request, run), undefined);
+    assert.equal(conversationGate(request, run), undefined);
+    assert.equal(conversationGate({ prompt: "other" }, run)?.outcome, "block");
+  } finally {
+    release();
+  }
+  assert.equal(conversationGate(request, run)?.outcome, "block");
 });

@@ -26,14 +26,17 @@ export function conversationPrompt(event: Input, run: Run) {
   const entry = match(event, run);
   if (!entry || !run.runId || (entry.runId && entry.runId !== run.runId)) return;
   entry.runId = run.runId;
-  return { appendSystemContext: entry.text };
+  if (entry.text) return { appendSystemContext: entry.text };
 }
 
 export function conversationGate(event: Input, run: Run) {
   const entry = match(event, run);
+  // A scoped session cannot resume a turn after losing its transient binding.
+  if (!entry && run.sessionKey?.includes(":inkbox:direct:conversation:"))
+    return { outcome: "block" as const, reason: "Conversation context unavailable." };
   if (
     entry &&
-    (!run.runId || entry.runId !== run.runId || !event.systemPrompt?.includes(entry.text))
+    (!run.runId || entry.runId !== run.runId || (entry.text && !event.systemPrompt?.includes(entry.text)))
   )
     return { outcome: "block" as const, reason: "Conversation context unavailable." };
 }
@@ -62,7 +65,7 @@ export async function takeBackground(
   identity: { id: string },
   includeMemories = true,
   task?: { taskId: string; messageId: string; contextId: string },
-): Promise<string | undefined> {
+) {
   const reference = raw?._inkboxBackground;
   if (!localDeliveryMode() || (!reference && (!task || raw?._inkboxConversation)))
     throw new Error("Conversation source unavailable.");
@@ -72,5 +75,5 @@ export async function takeBackground(
     reference,
     task,
   });
-  if (event) return (await persistentConversation(event, identity.id, includeMemories)).context;
+  if (event) return persistentConversation(event, identity.id, includeMemories);
 }

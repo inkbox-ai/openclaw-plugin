@@ -6,7 +6,7 @@ import { sendWhatsAppReplyFile, assertWhatsAppText, isUnsupportedWhatsAppShape, 
 import { slackMrkdwn } from "../slack-style.js";
 import { trackNativeOwner } from "../native-owner.js";
 import { terminalReceipt } from "../terminal-reply.js";
-import { acquireNativeSource, type NativeSource } from "../native-source.js";
+import { acquireNativeSource, activeNativeSource, type NativeSource } from "../native-source.js";
 import { join } from "node:path";
 import { homedir } from "node:os";
 import { statePaths } from "../state.js";
@@ -282,8 +282,8 @@ export interface InkboxSessionBridge {
   wsHandler: InkboxWsHandler;
   activeCalls: Map<string, ActiveCall>;
   eventState(eventId: string): Promise<CompanionEventState>;
-  /** A classified model failure is reported as `{ state: "failed", code }`. */
-  deliveryState(event: Record<string, any>): Promise<CompanionEventState>;
+  /** A classified model or pre-submission failure is reported as `{ state: "failed", code }`. */
+  deliveryState(event: Record<string, any>): Promise<CompanionEventState | { state: "failed"; code: "native_dispatch_failed" }>;
   catchUpA2A(): Promise<void>;
   catchUpHostedCalls(): Promise<void>;
   catchUpCompanion(): Promise<void>;
@@ -2553,7 +2553,7 @@ async function dispatchInboundTurn(
     // Throw unless the host confirms the agent ran and the session was recorded.
     confirmDispatch?: boolean;
     a2aContext?: ActiveA2ATurn;
-    preparedA2A?: { background: string | undefined };
+    preparedConversation?: { background: Awaited<ReturnType<typeof takeBackground>> };
     fenceSubmission?: () => Promise<void>;
     hostedSmsSettlement?: {
       accountId: string;
@@ -2614,8 +2614,13 @@ async function dispatchInboundTurn(
   const timestamp = opts.turn.timestamp ?? Date.now();
   const routeAccountId =
     (route as { accountId?: string | null }).accountId ?? opts.account.accountId;
+  // Only the fresh grant determines which transcript is safe to reopen.
+  // An empty projection still has a scope, distinct from legacy sessions.
+  const refresh = async () => takeBackground(opts.turn.raw, await opts.runtime.getIdentity(), opts.account.config.includeContactMemories, opts.a2aContext);
+  let conversation = opts.preparedConversation ? opts.preparedConversation.background : needsContext ? await refresh() : undefined;
   const baseSessionKey = route.sessionKey;
   const effectiveSessionKey =
+    conversation ? canonicalInkboxSessionOverride(route.agentId, `conversation:${conversation.session_key}`) :
     opts.turn.sessionKeyOverride ? canonicalInkboxSessionOverride(route.agentId, opts.turn.sessionKeyOverride) :
     (opts.turn.mode === "voice"
       ? voiceSessionKey(route.agentId, opts.turn)
@@ -2863,14 +2868,15 @@ async function dispatchInboundTurn(
     catch { opts.logger?.warn?.("Inkbox background context could not be acknowledged; retaining it for the next model turn."); }
   };
   try {
+    const waiting = opts.turn.nativeSource && activeNativeSource(effectiveSessionKey);
     releaseNativeSource = opts.turn.nativeSource ? await acquireNativeSource(effectiveSessionKey, opts.turn.nativeSource, opts.dispatchAbortSignal ?? opts.abortSignal) : undefined;
     await opts.turn.companionValidateBeforeDispatch?.();
-    const background = opts.preparedA2A
-      ? opts.preparedA2A.background
-      : needsContext
-        ? await takeBackground(opts.turn.raw, await opts.runtime.getIdentity(), opts.account.config.includeContactMemories, opts.a2aContext)
-        : undefined;
-    if (background) releaseBackground = registerBackground(effectiveSessionKey, approvalMarker, background);
+    if (waiting && conversation) {
+      const current = await refresh();
+      if (current?.session_key !== conversation.session_key) throw new Error("Conversation scope changed while waiting.");
+      conversation = current;
+    }
+    if (conversation) releaseBackground = registerBackground(effectiveSessionKey, approvalMarker, conversation.context);
     if (needsContext) {
       const signal = opts.dispatchAbortSignal ?? opts.abortSignal;
       signal?.throwIfAborted();
@@ -2907,7 +2913,7 @@ async function dispatchInboundTurn(
         },
       },
     });
-    if ((background || opts.turn.companionReply || opts.confirmDispatch) && (recordFailed || result?.dispatched !== true ||
+    if ((conversation || opts.turn.companionReply || opts.confirmDispatch) && (recordFailed || result?.dispatched !== true ||
         result.admission?.kind === "observeOnly" || result.dispatchResult?.beforeAgentRunBlocked)) {
       throw new Error("OpenClaw did not confirm turn execution and session recording.");
     }
@@ -5407,7 +5413,7 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
     };
     try {
       // Do not install session hooks or start model progress while waiting for handoff.
-      const preparedA2A = hosted ? { background: await readA2ABackground() } : undefined;
+      const preparedConversation = hosted ? { background: await readA2ABackground() } : undefined;
       if (controller.signal.aborted) return;
       await dispatchInboundTurn({
         ...opts,
@@ -5415,7 +5421,7 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
         activeCalls,
         dispatchAbortSignal: controller.signal,
         a2aContext: context,
-        preparedA2A,
+        preparedConversation,
         fenceSubmission: () => fenceA2ASubmission(key),
         onSessionKeyResolved: (sessionKey) => {
           if (progressIntervalSeconds <= 0) return;
@@ -6485,10 +6491,40 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
         { status: "failed", error, deliveryId: data.delivery_id });
     },
   }) : undefined;
-  // Classified provider failures of plain (non-Companion) turns, by delivery event id; "uncertain"
+  // Classified provider or context failures of plain (non-Companion) turns, by delivery event id; "uncertain"
   // when the agent's own reply was submitted but is unconfirmed.
-  const ordinaryFailures = new Map<string, ModelFailureCode | "uncertain">();
+  type OrdinaryFailure = ModelFailureCode | "native_dispatch_failed" | "uncertain";
+  const ordinaryFailures = new Map<string, OrdinaryFailure>();
+  function recordOrdinaryFailure(id: string, outcome: OrdinaryFailure) {
+    ordinaryFailures.delete(id);
+    ordinaryFailures.set(id, outcome);
+    if (ordinaryFailures.size > 1000) ordinaryFailures.delete(ordinaryFailures.keys().next().value!);
+  }
   async function dispatchOrdinary(eventId: unknown, input: Parameters<typeof dispatchInboundTurn>[0]): Promise<void> {
+    // The managed owner has already accepted this event. Only retry the
+    // authorized read, never a dispatch or an uncertain outbound reply.
+    if (hasConversationContext(input.turn.raw) && typeof eventId === "string" && eventId) {
+      const signal = input.abortSignal ?? new AbortController().signal;
+      const deadline = Date.now() + 60 * 60_000;
+      for (let attempt = 0; ; attempt++) {
+        signal.throwIfAborted();
+        try {
+          const identity = await input.runtime.getIdentity();
+          const background = await takeBackground(input.turn.raw, identity, input.account.config.includeContactMemories);
+          input.preparedConversation = { background };
+          break;
+        } catch (error) {
+          const kind = (error as { kind?: unknown } | null)?.kind;
+          const remaining = deadline - Date.now();
+          if (kind === "revoked" || kind === "invalid" || remaining <= 0) {
+            recordOrdinaryFailure(eventId, "native_dispatch_failed");
+            return;
+          }
+          await abortableDelay(Math.min(remaining, 60_000, 1000 * 2 ** Math.min(attempt, 6)), signal);
+        }
+      }
+      signal.throwIfAborted();
+    }
     const run = trackNativeRunOutcome();
     try {
       await dispatchInboundTurn({ ...input, runRefused: () => run.failureCode() !== undefined, runError: () => run.error(),
@@ -6501,10 +6537,8 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
     if (source?.replyChannel) {
       try { if (await terminalReceipt(input.runtime, source)) outcome = undefined; } catch { outcome = "uncertain"; }
     }
-    ordinaryFailures.delete(eventId);
-    if (!outcome) return;
-    ordinaryFailures.set(eventId, outcome);
-    if (ordinaryFailures.size > 1000) ordinaryFailures.delete(ordinaryFailures.keys().next().value!);
+    if (outcome) recordOrdinaryFailure(eventId, outcome);
+    else ordinaryFailures.delete(eventId);
   }
   const handlers: InboundHandlers = {
     async prepareConversation(event) {
