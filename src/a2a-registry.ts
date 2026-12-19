@@ -15,6 +15,7 @@ export interface A2ARegistryData {
   };
   parts?: Array<Record<string, unknown>>;
   _inkboxBackground?: string;
+  _inkboxActivation?: string;
 }
 
 export interface A2ARegistryEntry {
@@ -128,8 +129,13 @@ export async function refreshA2ARegistryData(
 export async function fenceA2ASubmission(key: string): Promise<void> {
   await mutateA2ARegistry((registry, now) => {
     const entry = registry[key];
-    if (!entry || entry.nativeSubmitted || entry.replyIntentFenced || entry.state !== "running")
+    const hosted = entry?.state === "queued" && entry.data._inkboxActivation &&
+      entry.data._inkboxActivation === process.env.INKBOX_HOSTED_ACTIVATION_ID;
+    if (!entry || entry.nativeSubmitted || entry.replyIntentFenced ||
+        (entry.state !== "running" && !hosted)) {
       throw new Error("A2A turn no longer pending.");
+    }
+    entry.state = "running";
     entry.nativeSubmitted = true;
     entry.updatedAt = now;
   });

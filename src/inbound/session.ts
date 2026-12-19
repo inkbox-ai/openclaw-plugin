@@ -2553,6 +2553,7 @@ async function dispatchInboundTurn(
     // Throw unless the host confirms the agent ran and the session was recorded.
     confirmDispatch?: boolean;
     a2aContext?: ActiveA2ATurn;
+    preparedA2A?: { background: string | undefined };
     fenceSubmission?: () => Promise<void>;
     hostedSmsSettlement?: {
       accountId: string;
@@ -2864,11 +2865,13 @@ async function dispatchInboundTurn(
   try {
     releaseNativeSource = opts.turn.nativeSource ? await acquireNativeSource(effectiveSessionKey, opts.turn.nativeSource, opts.dispatchAbortSignal ?? opts.abortSignal) : undefined;
     await opts.turn.companionValidateBeforeDispatch?.();
-    const background = needsContext
-      ? await takeBackground(opts.turn.raw, await opts.runtime.getIdentity(), opts.account.config.includeContactMemories, opts.a2aContext)
-      : undefined;
+    const background = opts.preparedA2A
+      ? opts.preparedA2A.background
+      : needsContext
+        ? await takeBackground(opts.turn.raw, await opts.runtime.getIdentity(), opts.account.config.includeContactMemories, opts.a2aContext)
+        : undefined;
     if (background) releaseBackground = registerBackground(effectiveSessionKey, approvalMarker, background);
-    if (background !== undefined || hasConversationContext(opts.turn.raw)) {
+    if (needsContext) {
       const signal = opts.dispatchAbortSignal ?? opts.abortSignal;
       signal?.throwIfAborted();
       await opts.fenceSubmission?.();
@@ -4923,6 +4926,8 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
       caller: caller.caller,
       parts: caller.parts,
       ...(data._inkboxBackground ? { _inkboxBackground: data._inkboxBackground } : {}),
+      ...(localDeliveryMode() && process.env.INKBOX_HOSTED_ACTIVATION_ID
+        ? { _inkboxActivation: process.env.INKBOX_HOSTED_ACTIVATION_ID } : {}),
     };
   }
 
@@ -5340,7 +5345,34 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
       threadId: `a2a:${data.context_id}`,
       raw: data,
     };
-    await writeA2ARegistry(key, data, "running");
+    const hosted = localDeliveryMode() && Boolean(process.env.INKBOX_HOSTED_ACTIVATION_ID);
+    // A hosted worker stays queued until it has a positive context decision.
+    // Never include dispatch or a reply in this retry loop.
+    const readA2ABackground = async () => {
+      for (let attempt = 0; ; attempt++) {
+        controller.signal.throwIfAborted();
+        try {
+          const task = await identity.a2aTask(data.task_id);
+          if (!authoritativeA2AAdmission(task, data, context.messageId)) {
+            await writeA2ARegistry(key, data, "finalized");
+            controller.abort();
+            return;
+          }
+          const current = (await readA2ARegistry())[key];
+          if (!current || current.state !== "queued" || current.nativeSubmitted || current.replyIntentFenced ||
+              current.data._inkboxActivation !== process.env.INKBOX_HOSTED_ACTIVATION_ID) {
+            controller.abort();
+            return;
+          }
+          return await takeBackground(current.data, identity, opts.account.config.includeContactMemories, context);
+        } catch (error) {
+          if ((error as { kind?: unknown } | null)?.kind === "revoked") throw error;
+          if (!attempt) opts.logger?.warn?.("Inkbox A2A conversation lookup deferred.");
+          await abortableDelay(Math.min(60_000, 1000 * 2 ** Math.min(attempt, 6)), controller.signal);
+        }
+      }
+    };
+    if (!hosted) await writeA2ARegistry(key, data, "running");
     let acknowledgementOutcome: A2AAcknowledgementOutcome | "retry" = "retry";
     try {
       acknowledgementOutcome = await ensureA2AAcknowledgement({
@@ -5374,12 +5406,16 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
       await stopA2AWorkerActivity(progressSupervisor, data.task_id);
     };
     try {
+      // Do not install session hooks or start model progress while waiting for handoff.
+      const preparedA2A = hosted ? { background: await readA2ABackground() } : undefined;
+      if (controller.signal.aborted) return;
       await dispatchInboundTurn({
         ...opts,
         turn,
         activeCalls,
         dispatchAbortSignal: controller.signal,
         a2aContext: context,
+        preparedA2A,
         fenceSubmission: () => fenceA2ASubmission(key),
         onSessionKeyResolved: (sessionKey) => {
           if (progressIntervalSeconds <= 0) return;
@@ -7041,6 +7077,22 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
     onWhatsApp: async event => { if (!(await voiceNotes.accept(event))) await handlers.onWhatsApp?.(event); },
     onCompanion: async event => { await handlers.onCompanion?.(event); },
   };
+  // The managed host does not run general task discovery. Resume only work
+  // explicitly admitted by this activation and still before the native fence.
+  if (opts.externalAdmission && localDeliveryMode() && process.env.INKBOX_HOSTED_ACTIVATION_ID) {
+    void readA2ARegistry().then(async (entries) => {
+      for (const [key, entry] of Object.entries(entries)) {
+        if (entry.state !== "queued" || entry.data._inkboxActivation !== process.env.INKBOX_HOSTED_ACTIVATION_ID) continue;
+        await serializeA2AAdmission(`task:${entry.taskId}`, async () => {
+          if (a2aShuttingDown || a2aRuns.has(entry.taskId)) return;
+          const current = (await readA2ARegistry())[key];
+          if (current?.state === "queued" && !current.nativeSubmitted && !current.replyIntentFenced &&
+              current.data._inkboxActivation === process.env.INKBOX_HOSTED_ACTIVATION_ID)
+            startA2ATurn(key, current.data);
+        });
+      }
+    }).catch(() => opts.logger?.warn?.("Inkbox A2A queue recovery unavailable."));
+  }
   return {
     handlers: voiceHandlers,
     wsHandler,
@@ -7060,6 +7112,9 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
         const entry = (await readA2ARegistry())[key];
         if (!entry) return "absent";
         if (entry.state === "finalized") return "completed";
+        if (entry.state === "queued" && !entry.nativeSubmitted && !entry.replyIntentFenced &&
+            entry.data._inkboxActivation && entry.data._inkboxActivation === process.env.INKBOX_HOSTED_ACTIVATION_ID)
+          return "pending";
         return a2aRuns.has(data.task_id) || a2aAcknowledgementRetries.has(data.task_id) ? "pending" : "uncertain";
       }
       if (event.event_type === "call.ended" && event.data?.call?.mode === "hosted_agent") {
