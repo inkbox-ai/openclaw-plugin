@@ -156,7 +156,7 @@ describe("registerA2ATools", () => {
       expect(identity.a2aReply).not.toHaveBeenCalled();
       const asked = await contextualTools(sessionKey).get("inkbox_a2a_ask_caller")!.execute("graph-call", { text: "Access code?" });
       expect(asked.isError).not.toBe(true);
-      expect(identity.a2aReply).toHaveBeenCalledWith("graph-task", { intent: "ask_caller", text: "Access code?" });
+      expect(identity.a2aReply).toHaveBeenCalledWith("graph-task", { intent: "ask_caller", expectedCallerMessageId: "graph-message", text: "Access code?" });
       expect(context.replyIntentCommitted).toBe(true);
     } finally { clearActiveA2ATurn(sessionKey, context); }
     identity.a2aReply.mockClear();
@@ -196,6 +196,7 @@ describe("registerA2ATools", () => {
       await completion;
       expect(identity.a2aReply).toHaveBeenCalledWith("task-1", {
         intent: "complete",
+        expectedCallerMessageId: "message-1",
         text: "Done.",
       });
     } finally {

@@ -363,6 +363,7 @@ export function registerA2ATools(
             await context.beforeReplyIntent?.();
             const result = await reply.call(identity, context.taskId, {
               intent,
+              expectedCallerMessageId: context.messageId,
               text: name === "inkbox_a2a_fail" ? params.reason : params.text,
             });
             context.replyIntentCommitted = true;
