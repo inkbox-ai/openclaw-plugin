@@ -59,8 +59,9 @@ jobs:
         if: matrix.node-version == 22
         run: |
           sdk="$GITHUB_WORKSPACE/sdk-candidate/sdk/typescript"
-          npm ci --ignore-scripts --prefix "$sdk"
-          npm run build --prefix "$sdk"
+          # Build only the SDK with its own package-lock.json. Keep the host on frozen pnpm.
+          npm --prefix "$sdk" ci --ignore-scripts
+          npm --prefix "$sdk" run build
           mv node_modules/@inkbox/sdk node_modules/@inkbox/sdk-floor
           ln -s "$sdk" node_modules/@inkbox/sdk
           node --input-type=module -e 'import { refreshConversation } from "@inkbox/sdk/conversation"'

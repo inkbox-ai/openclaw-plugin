@@ -65,7 +65,14 @@ describe("CI resilience contracts", () => {
         "utf8",
       );
       expect(workflow).toContain("pnpm@10.28.0 install --frozen-lockfile");
-      expect(workflow).not.toMatch(/^\s*npm (?:ci|install)/m);
+      const npmInstalls = workflow.split("\n").map((line) => line.trim())
+        .filter((line) => /^npm\s+.*\b(?:ci|install)\b/.test(line));
+      if (name === "tests.yml") {
+        expect(workflow).toContain('sdk="$GITHUB_WORKSPACE/sdk-candidate/sdk/typescript"');
+        expect(npmInstalls).toEqual(['npm --prefix "$sdk" ci --ignore-scripts']);
+      } else {
+        expect(npmInstalls).toEqual([]);
+      }
     }
   });
 
