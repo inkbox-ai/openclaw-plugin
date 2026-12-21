@@ -1713,6 +1713,7 @@ describe("createInkboxSessionBridge", () => {
     { statusCode: 409, detail: "A2A task message limit reached" },
     { statusCode: 429, detail: { error: "a2a_outbound_quota_exceeded" } },
     { statusCode: 422 },
+    { statusCode: 403 },
     { statusCode: 503 },
   ])("resumes only the guarded disposition after HTTP $statusCode", async (error) => {
     vi.stubEnv("INKBOX_DELIVERY_MODE", "local");
@@ -1737,8 +1738,16 @@ describe("createInkboxSessionBridge", () => {
       const entry = () => a2aRegistryMock.entries["task-retry:message-retry"];
       await vi.waitFor(() => expect(entry().data._inkboxHandoffRetryAt).toBeDefined());
       await bridge.shutdownA2A();
+      if (error.statusCode === 403) vi.setSystemTime(entry().data._inkboxHandoffDenial.since + 3_600_001);
       bridge = open();
       expect(await bridge.resumeA2A(event)).toBe(true);
+      if (error.statusCode === 403) {
+        await vi.waitFor(() => expect(entry().data._inkboxHandoffReview).toBe("refused"));
+        expect(await bridge.deliveryState(event)).toEqual({ state: "failed", code: "native_dispatch_failed" });
+        expect(a2aReply).toHaveBeenCalledTimes(2);
+        expect(channelRuntime.inbound.dispatchReply).not.toHaveBeenCalled();
+        return;
+      }
       for (let i = 1; i <= 3; i++) {
         expect(await bridge.deliveryState(event)).toBe("pending");
         const remaining = entry().data._inkboxHandoffRetryAt - Date.now();

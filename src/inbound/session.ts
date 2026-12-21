@@ -5358,6 +5358,7 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
     };
     if (!data._inkboxReceipt && !data._inkboxBackground) return finish("unassigned");
     // Persist the disposition before the read. Retrying it never submits the turn.
+    let denial = data._inkboxHandoffDenial;
     data = { ...data, _inkboxHandoffFailed: true };
     await refreshA2ARegistryData(key, data);
     while (!signal.aborted && await pendingHandoff(key, data)) {
@@ -5366,10 +5367,8 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
         await abortableDelay(Math.min(wait, 2_000_000_000), signal);
         continue;
       }
-      let reading = true;
       try {
         const task = await identity.a2aTask(data.task_id);
-        reading = false;
         if (!authoritativeA2AAdmission(task, data, data.message_id!)) return finish();
         await requireGuardedReplies();
         if (!await pendingHandoff(key, data) || signal.aborted) return;
@@ -5382,11 +5381,16 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
         return finish();
       } catch (error) {
         const refusal = handoffRefusal(error);
-        // A definite denial of the authoritative lookup cannot authorize a send.
-        if (reading && refusal === "refused") return finish(refusal);
+        // A single refusal may clear during an upgrade. Escalate only a
+        // sustained denial. Quota and transport errors never spend this budget.
+        if (refusal === "refused" || refusal === "message_limit") {
+          if (denial?.reason !== refusal) denial = { reason: refusal, since: Date.now() };
+          else if (Date.now() - denial.since >= 3_600_000) return finish(refusal);
+        } else denial = undefined;
         const attempts = data._inkboxHandoffAttempts ?? 0;
         const retryAt = retryTime(error, attempts, 300_000);
-        data = { ...data, _inkboxHandoffAttempts: attempts + 1, _inkboxHandoffRetryAt: retryAt };
+        data = { ...data, _inkboxHandoffAttempts: attempts + 1,
+          _inkboxHandoffRetryAt: retryAt, _inkboxHandoffDenial: denial };
         await refreshA2ARegistryData(key, data);
         opts.logger?.warn?.(`Inkbox A2A handoff retry pending: reason=${refusal ?? "transient"}`);
       }
