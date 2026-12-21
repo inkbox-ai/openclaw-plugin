@@ -2879,7 +2879,7 @@ async function dispatchInboundTurn(
       if (current?.session_key !== conversation.session_key) throw new Error("Conversation scope changed while waiting.");
       conversation = current;
     }
-    if (conversation) releaseBackground = registerBackground(effectiveSessionKey, approvalMarker, conversation.context);
+    if (conversation) releaseBackground = registerBackground(effectiveSessionKey, approvalMarker, conversation.session_key, refresh);
     if (needsContext) {
       const signal = opts.dispatchAbortSignal ?? opts.abortSignal;
       signal?.throwIfAborted();

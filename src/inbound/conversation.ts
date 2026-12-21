@@ -1,18 +1,41 @@
+import { randomUUID } from "node:crypto";
 import { persistentConversation } from "../conversation.js";
 import { localDeliveryMode } from "./inbound-events.js";
 
 type Input = { prompt?: string; systemPrompt?: string };
 type Run = { sessionKey?: string; runId?: string };
-type Pending = { text: string; key: string; runId?: string };
+type Pending = { placeholder: string; key: string; runId?: string };
 
 // Registration and inbound dispatch can load separate instances of the plugin.
 const symbol = Symbol.for("inkbox.conversation.v1");
 const shared = globalThis as typeof globalThis & { [symbol]?: Map<string, Pending> };
 const pending = (shared[symbol] ??= new Map<string, Pending>());
 
-export function registerBackground(key: string, marker: string, text: string) {
-  pending.set(marker, { text, key });
-  return () => pending.delete(marker);
+// A run can make several model requests. Only the provider's request-local
+// payload may contain the projection, never the reusable system prompt.
+const requests = Symbol.for("inkbox.conversation.requests.v1");
+type Renderers = Map<string, () => Promise<string>>;
+const host = globalThis as typeof globalThis & { [requests]?: Renderers };
+const renderers = (host[requests] ??= new Map());
+
+export function registerBackground(
+  key: string, marker: string, sessionKey: string,
+  refresh: () => ReturnType<typeof takeBackground>,
+) {
+  const placeholder = `[Inkbox context ${randomUUID()}]`;
+  const entry: Pending = { placeholder, key };
+  pending.set(marker, entry);
+  renderers.set(placeholder, async () => {
+    if (!entry.runId || pending.get(marker) !== entry) throw new Error("Conversation unavailable.");
+    const current = await refresh();
+    if (pending.get(marker) !== entry || current?.session_key !== sessionKey)
+      throw new Error("Conversation unavailable.");
+    return current.context;
+  });
+  return () => {
+    if (pending.get(marker) === entry) pending.delete(marker);
+    renderers.delete(placeholder);
+  };
 }
 
 function match(event: Input, run: Run) {
@@ -26,7 +49,7 @@ export function conversationPrompt(event: Input, run: Run) {
   const entry = match(event, run);
   if (!entry || !run.runId || (entry.runId && entry.runId !== run.runId)) return;
   entry.runId = run.runId;
-  if (entry.text) return { appendSystemContext: entry.text };
+  return { appendSystemContext: entry.placeholder };
 }
 
 export function conversationGate(event: Input, run: Run) {
@@ -36,7 +59,7 @@ export function conversationGate(event: Input, run: Run) {
     return { outcome: "block" as const, reason: "Conversation context unavailable." };
   if (
     entry &&
-    (!run.runId || entry.runId !== run.runId || (entry.text && !event.systemPrompt?.includes(entry.text)))
+    (!run.runId || entry.runId !== run.runId || !event.systemPrompt?.includes(entry.placeholder))
   )
     return { outcome: "block" as const, reason: "Conversation context unavailable." };
 }

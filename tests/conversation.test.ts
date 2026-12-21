@@ -184,22 +184,30 @@ conversationTest(
       const input = submitted.mock.calls[0]![0];
       assert.doesNotMatch(JSON.stringify(input), /temporary|Alex/);
       const identity = { id: "agent", refreshHostedConversation: vi.fn(async () => event) };
-      const { context: background } = (await takeBackground(input, identity))!;
+      const background = (await takeBackground(input, identity))!;
       assert.deepEqual(identity.refreshHostedConversation.mock.calls[0], [{ activationId: "active", eventId: "event" }]);
-      const release = registerBackground("session", "marker", background);
+      const release = registerBackground("session", "marker", background.session_key, () => takeBackground(input, identity));
       const run = { sessionKey: "session", runId: "run" };
       const request = { prompt: "hello marker" };
       assert.equal(conversationGate(request, run)?.outcome, "block");
       assert.equal(conversationPrompt(request, { ...run, sessionKey: "other" }), undefined);
       assert.equal(conversationPrompt({ prompt: "other" }, run), undefined);
       const result = conversationPrompt(request, run)!;
-      assert.match(result.appendSystemContext, /Alex.*old/);
+      assert.doesNotMatch(result.appendSystemContext, /Alex|temporary/);
+      const render = (globalThis as any)[Symbol.for("inkbox.conversation.requests.v1")].get(result.appendSystemContext);
+      Object.assign(event.hosted_delivery.conversation, { memories: ["first request only"] });
+      assert.match(await render(), /first request only/);
+      Object.assign(event.hosted_delivery.conversation, { memories: [] });
+      assert.doesNotMatch(await render(), /first request only/);
+      identity.refreshHostedConversation.mockRejectedValueOnce({ statusCode: 410 });
+      await assert.rejects(render());
       assert.equal(
         conversationGate({ ...request, systemPrompt: result.appendSystemContext }, run),
         undefined,
       );
       assert.equal(conversationPrompt(request, { ...run, runId: "other" }), undefined);
       release();
+      await assert.rejects(render());
       assert.equal(conversationPrompt(request, run), undefined);
       await assert.rejects(dispatchInbound(fixture(), handlers));
       assert.equal(submitted.mock.calls.length, 1);
@@ -273,11 +281,11 @@ conversationTest("a discovered task must recover the current caller's message be
 test("a scoped run needs its own live binding even with no history", () => {
   const run = { sessionKey: "agent:main:inkbox:direct:conversation:scope", runId: "live" };
   const request = { prompt: "marker" };
-  const release = registerBackground(run.sessionKey, "marker", "");
+  const release = registerBackground(run.sessionKey, "marker", "scope", async () => undefined);
   try {
     assert.equal(conversationGate(request, run)?.outcome, "block");
-    assert.equal(conversationPrompt(request, run), undefined);
-    assert.equal(conversationGate(request, run), undefined);
+    const systemPrompt = conversationPrompt(request, run)!.appendSystemContext;
+    assert.equal(conversationGate({ ...request, systemPrompt }, run), undefined);
     assert.equal(conversationGate({ prompt: "other" }, run)?.outcome, "block");
   } finally {
     release();
