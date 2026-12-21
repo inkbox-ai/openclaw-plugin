@@ -1710,26 +1710,20 @@ describe("createInkboxSessionBridge", () => {
   });
 
   it.for([
-    { reason: "message_limit", error: { statusCode: 409, detail: "A2A task message limit reached" } },
-    { reason: "quota", error: { statusCode: 429, detail: { error: "a2a_outbound_quota_exceeded" } } },
-    { reason: "refused", error: { statusCode: 422 } },
-    { reason: "exhausted", error: { statusCode: 503 } },
-  ])("bounds managed handoff failures and retains $reason for review", async ({ reason, error }, t) => {
-    const sdk = "@inkbox/sdk/conversation";
-    await import(sdk).catch((error) => {
-      if (error.code === "ERR_PACKAGE_PATH_NOT_EXPORTED" || /Missing ".\/conversation" specifier/.test(error.message))
-        return t.skip();
-      throw error;
-    });
+    { statusCode: 409, detail: "A2A task message limit reached" },
+    { statusCode: 429, detail: { error: "a2a_outbound_quota_exceeded" } },
+    { statusCode: 422 },
+    { statusCode: 503 },
+  ])("resumes only the guarded disposition after HTTP $statusCode", async (error) => {
     vi.stubEnv("INKBOX_DELIVERY_MODE", "local");
     vi.stubEnv("INKBOX_HOSTED_ACTIVATION_ID", "active");
     vi.useFakeTimers();
     const { runtime, a2aReply } = createRuntime();
     const event = { id: "event", event_type: "a2a.task.message",
       data: { task_id: "task-retry", context_id: "context-retry", message_id: "message-retry" } };
-    const read = vi.fn().mockRejectedValue({ statusCode: 410 });
-    runtime.getIdentity.mockResolvedValue(Object.assign(await runtime.getIdentity(), { refreshHostedConversation: read }));
-    a2aReply.mockRejectedValue(error);
+    const read = vi.spyOn(await import("../../src/inbound/conversation.js"), "takeBackground")
+      .mockRejectedValue({ kind: "revoked" });
+    for (let i = 0; i < 3; i++) a2aReply.mockRejectedValueOnce({ ...error, retryAfterSeconds: 32 });
     const channelRuntime = createChannelRuntime();
     const open = () => createInkboxSessionBridge({
       cfg: {}, externalAdmission: true,
@@ -1740,23 +1734,92 @@ describe("createInkboxSessionBridge", () => {
     try {
       await bridge.handlers.onA2A?.(event);
       await vi.waitFor(() => expect(a2aReply).toHaveBeenCalledOnce());
-      if (reason === "exhausted") {
-        await bridge.shutdownA2A();
-        bridge = open();
-        expect(await bridge.resumeA2A(event)).toBe(true);
-        await vi.waitFor(() => expect(a2aReply).toHaveBeenCalledTimes(2));
-        await vi.advanceTimersByTimeAsync(2000);
-      }
       const entry = () => a2aRegistryMock.entries["task-retry:message-retry"];
-      await vi.waitFor(() => expect(entry().state).toBe("finalized"));
-      expect(entry().data._inkboxHandoffReview).toBe(reason);
-      expect(await bridge.deliveryState(event)).toEqual({ state: "failed", code: "native_dispatch_failed" });
+      await vi.waitFor(() => expect(entry().data._inkboxHandoffRetryAt).toBeDefined());
+      await bridge.shutdownA2A();
+      bridge = open();
       expect(await bridge.resumeA2A(event)).toBe(true);
-      await vi.advanceTimersByTimeAsync(60_000);
-      expect(a2aReply).toHaveBeenCalledTimes(reason === "exhausted" ? 3 : 1);
+      for (let i = 1; i <= 3; i++) {
+        expect(await bridge.deliveryState(event)).toBe("pending");
+        const remaining = entry().data._inkboxHandoffRetryAt - Date.now();
+        await vi.advanceTimersByTimeAsync(remaining - 1);
+        expect(a2aReply).toHaveBeenCalledTimes(i);
+        await vi.advanceTimersByTimeAsync(1);
+        await vi.waitFor(() => expect(a2aReply).toHaveBeenCalledTimes(i + 1));
+      }
+      await vi.waitFor(() => expect(entry().state).toBe("finalized"));
+      expect(entry().data._inkboxHandoffCause).toBe("revoked");
+      for (const call of a2aReply.mock.calls) expect(call).toEqual(a2aReply.mock.calls[0]);
+      expect(a2aReply).toHaveBeenCalledWith("task-retry", expect.objectContaining({
+        intent: "fail", expectedCallerMessageId: "message-retry", messageId: expect.any(String),
+      }));
       expect(read).toHaveBeenCalledOnce();
       expect(channelRuntime.inbound.dispatchReply).not.toHaveBeenCalled();
     } finally {
+      read.mockRestore();
+      await bridge.shutdownA2A();
+      vi.useRealTimers();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it.for(["recover", "expire", "refused", "superseded"])("keeps pre-acknowledgement task reads resumable (%s)", async mode => {
+    vi.stubEnv("INKBOX_DELIVERY_MODE", "local");
+    vi.stubEnv("INKBOX_HOSTED_ACTIVATION_ID", "active");
+    vi.useFakeTimers();
+    const { runtime, a2aTask, a2aReply } = createRuntime();
+    const event = { id: "event", event_type: "a2a.task.message",
+      data: { task_id: "task-retry", context_id: "context-retry", message_id: "message-retry" } };
+    const refresh = vi.spyOn(await import("../../src/inbound/conversation.js"), "takeBackground")
+      .mockResolvedValue(undefined);
+    const task = await a2aTask("task-retry");
+    a2aTask.mockResolvedValueOnce(task);
+    for (let i = 0; i < 3; i++) a2aTask.mockRejectedValueOnce({ statusCode: 503 });
+    if (mode === "refused") a2aTask.mockRejectedValueOnce({ statusCode: 403 });
+    if (mode === "superseded") a2aTask.mockResolvedValueOnce({ ...task,
+      messages: [{ ...task.messages[0], messageId: "new" }] });
+    const channelRuntime = createChannelRuntime("Done");
+    const open = () => createInkboxSessionBridge({
+      cfg: {}, externalAdmission: true,
+      account: { accountId: "default", config: { identity: "smoke-agent" } } as any,
+      runtime: runtime as any, channelRuntime,
+    });
+    let bridge = open();
+    const data = () => a2aRegistryMock.entries["task-retry:message-retry"]?.data;
+    try {
+      await bridge.handlers.onA2A?.(event);
+      await vi.waitFor(() => expect(data()?._inkboxRefreshAttempts).toBe(1));
+      const first = data()._inkboxRefreshFailedAt;
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(data()._inkboxRefreshAttempts).toBe(3);
+      expect(await bridge.deliveryState(event)).toBe("pending");
+      await bridge.shutdownA2A();
+      expect(a2aReply).not.toHaveBeenCalled();
+      if (mode === "expire") vi.setSystemTime(first + 3_600_001);
+      bridge = open();
+      expect(await bridge.resumeA2A(event)).toBe(true);
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(data()._inkboxRefreshFailedAt).toBe(first);
+      if (mode === "recover") {
+        expect(await bridge.deliveryState(event)).toBe("completed");
+        expect(refresh).toHaveBeenCalledOnce();
+        expect(channelRuntime.inbound.dispatchReply).toHaveBeenCalledOnce();
+        expect(a2aReply).toHaveBeenCalledWith("task-retry", expect.objectContaining({
+          intent: "complete", expectedCallerMessageId: "message-retry",
+        }));
+      } else {
+        expect(await bridge.deliveryState(event)).toBe("completed");
+        if (mode === "superseded") expect(a2aReply).not.toHaveBeenCalled();
+        else {
+          expect(data()._inkboxHandoffCause).toBe(mode === "expire" ? "expired" : "refused");
+          expect(a2aReply).toHaveBeenCalledWith("task-retry", expect.objectContaining({
+            intent: "fail", expectedCallerMessageId: "message-retry",
+          }));
+        }
+      }
+      if (mode !== "recover") expect(channelRuntime.inbound.dispatchReply).not.toHaveBeenCalled();
+    } finally {
+      refresh.mockRestore();
       await bridge.shutdownA2A();
       vi.useRealTimers();
       vi.unstubAllEnvs();
@@ -1865,11 +1928,12 @@ describe("createInkboxSessionBridge", () => {
         expect(a2aReply).not.toHaveBeenCalled();
         bridge = open();
         expect(await bridge.resumeA2A(event)).toBe(true);
+        await vi.advanceTimersByTimeAsync(1000);
         for (let i = 2; i <= 3; i++) {
           await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(i));
           expect(channelRuntime.inbound.dispatchReply).not.toHaveBeenCalled();
           expect(a2aReply.mock.calls.some(([, reply]) => reply.intent === "fail")).toBe(false);
-          await vi.advanceTimersByTimeAsync(1000 * 2 ** (i - 2));
+          await vi.advanceTimersByTimeAsync(1000 * 2 ** (i - 1));
         }
       }
       await vi.waitFor(() => expect(a2aRegistryMock.entries[key]?.state).toBe("finalized"));

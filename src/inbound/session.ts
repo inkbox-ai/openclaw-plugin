@@ -5334,38 +5334,61 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
       entry.contextId === data.context_id && entry.taskId === data.task_id && entry.messageId === data.message_id;
   }
 
+  function retryTime(error: unknown, attempt: number, maxBackoff: number) {
+    const seconds = (error as { retryAfterSeconds?: number } | null)?.retryAfterSeconds;
+    const requested = typeof seconds === "number" && Number.isFinite(seconds) ? seconds * 1000 : 0;
+    return Date.now() + Math.max(requested, Math.min(maxBackoff, 1000 * 2 ** Math.min(attempt, 9)));
+  }
+
+  async function pendingHandoff(key: string, data: A2ARegistryData) {
+    const entry = (await readA2ARegistry())[key];
+    return entry?.state === "queued" && !entry.nativeSubmitted && !entry.replyIntentFenced &&
+      entry.data._inkboxActivation === process.env.INKBOX_HOSTED_ACTIVATION_ID &&
+      entry.data._inkboxReceipt === data._inkboxReceipt &&
+      entry.contextId === data.context_id && entry.messageId === data.message_id && entry.taskId === data.task_id;
+  }
+
   async function finishHandoffFailure(
     key: string, data: A2ARegistryData, identity: any, signal: AbortSignal,
   ) {
     const finish = async (reason?: A2ARegistryData["_inkboxHandoffReview"]) => {
-      if (signal.aborted || !await ownsA2AReceipt(key, data)) return;
+      if (signal.aborted || !await pendingHandoff(key, data)) return;
       if (reason) opts.logger?.warn?.(`Inkbox A2A handoff requires review: task_id=${data.task_id} reason=${reason}`);
       await writeA2ARegistry(key, { ...data, _inkboxHandoffReview: reason }, "finalized");
     };
     if (!data._inkboxReceipt && !data._inkboxBackground) return finish("unassigned");
-    // Charge each attempt before I/O, including the authoritative read. After
-    // a lost response, the next read may already show the terminal state.
-    const limit = 3;
-    let attempts = data._inkboxHandoffAttempts ?? 0;
-    while (!signal.aborted && await ownsA2AReceipt(key, data)) {
-      if (attempts >= limit) return finish("exhausted");
-      data = { ...data, _inkboxHandoffFailed: true, _inkboxHandoffAttempts: ++attempts };
-      await refreshA2ARegistryData(key, data);
+    // Persist the disposition before the read. Retrying it never submits the turn.
+    data = { ...data, _inkboxHandoffFailed: true };
+    await refreshA2ARegistryData(key, data);
+    while (!signal.aborted && await pendingHandoff(key, data)) {
+      const wait = (data._inkboxHandoffRetryAt ?? 0) - Date.now();
+      if (wait > 0) {
+        await abortableDelay(Math.min(wait, 2_000_000_000), signal);
+        continue;
+      }
+      let reading = true;
       try {
         const task = await identity.a2aTask(data.task_id);
+        reading = false;
         if (!authoritativeA2AAdmission(task, data, data.message_id!)) return finish();
         await requireGuardedReplies();
-        if (signal.aborted || !await ownsA2AReceipt(key, data)) return;
+        if (!await pendingHandoff(key, data) || signal.aborted) return;
         await identity.a2aReply(data.task_id, {
           intent: "fail",
           expectedCallerMessageId: data.message_id,
+          messageId: createHash("sha256").update(JSON.stringify([key, "handoff-failed"])).digest("hex"),
           text: "The worker could not obtain the task context before dispatch.",
         });
         return finish();
       } catch (error) {
         const refusal = handoffRefusal(error);
-        if (refusal || attempts >= limit) return finish(refusal ?? "exhausted");
-        await abortableDelay(1000 * 2 ** (attempts - 1), signal);
+        // A definite denial of the authoritative lookup cannot authorize a send.
+        if (reading && refusal === "refused") return finish(refusal);
+        const attempts = data._inkboxHandoffAttempts ?? 0;
+        const retryAt = retryTime(error, attempts, 300_000);
+        data = { ...data, _inkboxHandoffAttempts: attempts + 1, _inkboxHandoffRetryAt: retryAt };
+        await refreshA2ARegistryData(key, data);
+        opts.logger?.warn?.(`Inkbox A2A handoff retry pending: reason=${refusal ?? "transient"}`);
       }
     }
   }
@@ -5415,50 +5438,46 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
       // Queue time and legacy admission deadlines do not count against refresh.
       const expired = () => data._inkboxRefreshFailedAt !== undefined &&
         Date.now() >= data._inkboxRefreshFailedAt + 60 * 60_000;
-      let readFailures = 0;
-      for (let attempt = 0; ; attempt++) {
-        if (controller.signal.aborted) return;
-        const current = (await readA2ARegistry())[key];
-        if (!current || current.state !== "queued" || current.nativeSubmitted || current.replyIntentFenced ||
-            current.data._inkboxActivation !== process.env.INKBOX_HOSTED_ACTIVATION_ID ||
-            current.data._inkboxReceipt !== data._inkboxReceipt) return;
-        if (data._inkboxHandoffFailed || expired())
+      for (;;) {
+        if (controller.signal.aborted || !await pendingHandoff(key, data)) return;
+        if (data._inkboxHandoffFailed || expired()) {
+          data = { ...data, _inkboxHandoffCause: data._inkboxHandoffCause ?? "expired",
+            _inkboxHandoffRetryAt: data._inkboxHandoffRetryAt ?? data._inkboxRefreshRetryAt };
           return finishHandoffFailure(key, data, identity, controller.signal);
-        let task;
-        try {
-          task = await identity.a2aTask(data.task_id);
-          readFailures = 0;
-        } catch (error) {
-          // A failed state read is not an unsuccessful context refresh.
-          // Leave the queued receipt reviewable if authority cannot be checked.
-          if (++readFailures >= 3 || handoffRefusal(error)) throw error;
-          await abortableDelay(1000 * 2 ** (readFailures - 1), controller.signal);
+        }
+        const wait = (data._inkboxRefreshRetryAt ?? 0) - Date.now();
+        if (wait > 0) {
+          const remaining = (data._inkboxRefreshFailedAt ?? Date.now()) + 3_600_000 - Date.now();
+          await abortableDelay(Math.min(wait, remaining), controller.signal);
           continue;
         }
-        if (controller.signal.aborted) return;
-        if (!authoritativeA2AAdmission(task, data, context.messageId)) {
-          await writeA2ARegistry(key, data, "finalized");
-          return;
-        }
+        let reading = true;
         try {
-          const background = await takeBackground(current.data, identity, opts.account.config.includeContactMemories, context);
+          const task = await identity.a2aTask(data.task_id);
+          reading = false;
+          if (controller.signal.aborted) return;
+          if (!authoritativeA2AAdmission(task, data, context.messageId)) {
+            await writeA2ARegistry(key, data, "finalized");
+            return;
+          }
+          if (expired()) continue;
+          const background = await takeBackground(data, identity, opts.account.config.includeContactMemories, context);
           if (controller.signal.aborted) return;
           if (expired()) continue;
           preparedConversation = { background };
           break;
         } catch (error) {
           if (controller.signal.aborted) return;
-          if ((error as { kind?: unknown } | null)?.kind === "revoked")
+          const revoked = (error as { kind?: unknown } | null)?.kind === "revoked";
+          if (revoked || (reading && handoffRefusal(error) === "refused")) {
+            data = { ...data, _inkboxHandoffCause: revoked ? "revoked" : "refused" };
             return finishHandoffFailure(key, data, identity, controller.signal);
-          const failedAt = data._inkboxRefreshFailedAt ?? Date.now();
-          if (data._inkboxRefreshFailedAt === undefined) {
-            data = { ...data, _inkboxRefreshFailedAt: failedAt };
-            await refreshA2ARegistryData(key, data);
           }
-          if (!attempt) opts.logger?.warn?.("Inkbox A2A conversation lookup deferred.");
-          const delay = Math.min(60_000, 1000 * 2 ** Math.min(attempt, 6));
-          const remaining = failedAt + 60 * 60_000 - Date.now();
-          if (remaining > 0) await abortableDelay(Math.min(delay, remaining), controller.signal);
+          const attempts = data._inkboxRefreshAttempts ?? 0;
+          data = { ...data, _inkboxRefreshFailedAt: data._inkboxRefreshFailedAt ?? Date.now(),
+            _inkboxRefreshAttempts: attempts + 1, _inkboxRefreshRetryAt: retryTime(error, attempts, 60_000) };
+          await refreshA2ARegistryData(key, data);
+          if (!attempts) opts.logger?.warn?.("Inkbox A2A conversation lookup deferred.");
         }
       }
     } else {

@@ -18,7 +18,11 @@ export interface A2ARegistryData {
   _inkboxActivation?: string;
   _inkboxReceipt?: string;
   _inkboxRefreshFailedAt?: number;
+  _inkboxRefreshAttempts?: number;
+  _inkboxRefreshRetryAt?: number;
   _inkboxHandoffAttempts?: number;
+  _inkboxHandoffRetryAt?: number;
+  _inkboxHandoffCause?: "revoked" | "refused" | "expired";
   _inkboxHandoffReview?: "message_limit" | "quota" | "refused" | "exhausted" | "unassigned";
   _inkboxHandoffFailed?: boolean;
 }
