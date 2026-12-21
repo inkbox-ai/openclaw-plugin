@@ -1,3 +1,4 @@
+import { requireGuardedReplies } from "../a2a-guard.js";
 import { Type } from "typebox";
 import { activeA2ATurn } from "../a2a-context.js";
 import {
@@ -360,6 +361,7 @@ export function registerA2ATools(
                 : name === "inkbox_a2a_ask_caller"
                   ? "ask_caller"
                   : "fail";
+            await requireGuardedReplies();
             await context.beforeReplyIntent?.();
             const result = await reply.call(identity, context.taskId, {
               intent,

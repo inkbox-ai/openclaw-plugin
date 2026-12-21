@@ -1,3 +1,5 @@
+import { requireGuardedReplies } from "./a2a-guard.js";
+
 const STOPPED_STATES = new Set([
   "input_required", "auth_required", "completed", "failed", "canceled", "rejected",
 ]);
@@ -48,6 +50,7 @@ export async function settleCaughtA2AFailure(params: {
   if (STOPPED_STATES.has(state)) return "finalized";
   if (state !== "submitted" && state !== "working") return "preserved";
   if (params.isCurrentCaller && !params.isCurrentCaller(task)) return "finalized";
+  await requireGuardedReplies();
   await params.beforeFail();
   if (params.signal.aborted) return "preserved";
   // Do not replay this mutation after a transport error: it may be accepted.

@@ -1,3 +1,4 @@
+import { requireGuardedReplies, upgradeMessage } from "../a2a-guard.js";
 import { anyInboundContactAllowed, dispatchInbound, resolveRemoteContactIds } from "./dispatch.js";
 import { VoiceNoteInbox, VoiceNoteNotAdmitted, pollVoiceNote, voiceNoteContext } from "../voice-notes.js";
 import { whatsappGroup, validWhatsAppGroup, validWhatsAppCompanion } from "../whatsapp-groups.js";
@@ -4996,6 +4997,7 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
         : text,
       pendingText: undefined,
     }));
+    await requireGuardedReplies();
     await params.identity.a2aReply(params.taskId, {
       intent: "progress",
       text,
@@ -5352,9 +5354,7 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
       try {
         const task = await identity.a2aTask(data.task_id);
         if (!authoritativeA2AAdmission(task, data, data.message_id!)) return finish();
-        // Older SDKs silently discard the caller guard.
-        const sdk = "@inkbox/sdk/conversation";
-        await import(sdk);
+        await requireGuardedReplies();
         if (signal.aborted || !await ownsA2AReceipt(key, data)) return;
         await identity.a2aReply(data.task_id, {
           intent: "fail",
@@ -5552,10 +5552,11 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
         reply &&
         !isInkboxSilentReply(reply)
       ) {
+        await requireGuardedReplies();
         await context.beforeReplyIntent();
         const task = await identity.a2aTask(data.task_id);
         if (!a2aStoppedStates.has(String(task.state)) &&
-            (!data._inkboxReceipt || authoritativeA2AAdmission(task, data, context.messageId))) {
+            authoritativeA2AAdmission(task, data, context.messageId)) {
           await identity.a2aReply(data.task_id, {
             intent: "complete",
             expectedCallerMessageId: context.messageId,
@@ -5773,6 +5774,7 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
         return;
       }
       const identity = await opts.runtime.getIdentity() as any;
+      await requireGuardedReplies();
       const task = await identity.a2aTask(data.task_id);
       if (a2aShuttingDown) return;
       const messageId = data.message_id ?? String(event.id ?? "");
@@ -5854,6 +5856,8 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
       );
       return;
     }
+    try { await requireGuardedReplies(); }
+    catch { opts.logger?.warn?.(upgradeMessage); return; }
     const registryEntries = Object.entries(await readA2ARegistry())
       .sort(([, left], [, right]) => right.updatedAt - left.updatedAt);
     const reconciledTaskIds = new Set<string>();
@@ -7245,6 +7249,7 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
   async function resumeA2A(event: Record<string, any>): Promise<boolean> {
     if (!opts.externalAdmission || !localDeliveryMode() || !process.env.INKBOX_HOSTED_ACTIVATION_ID ||
         !event.id || !["a2a.task.created", "a2a.task.message"].includes(event.event_type)) return false;
+    await requireGuardedReplies();
     const { task_id, message_id } = event.data ?? {};
     const key = `${task_id}:${message_id}`;
     return serializeA2AAdmission(`task:${task_id}`, async () => {

@@ -486,7 +486,9 @@ Required by default:
   state/role, keyword, timestamp, cursor, and limit filters as applicable.
 - Inbound A2A tasks are delivered into isolated context sessions. During those
   turns, `inkbox_a2a_complete`, `inkbox_a2a_ask_caller`, and
-  `inkbox_a2a_fail` commit the task outcome explicitly.
+  `inkbox_a2a_fail` commit the task outcome explicitly. Serving tasks requires
+  an SDK with caller guards and stable progress message IDs. Older versions
+  cannot serve inbound tasks, including acknowledgements and progress updates.
 - The dependency floor is `@inkbox/sdk` 0.7.54. Source builds use the published version in `pnpm-lock.yaml`.
 - Email reads: `inkbox_list_unread_emails`, `inkbox_list_emails`, `inkbox_get_email`, `inkbox_get_email_thread`
 - SMS reads: `inkbox_list_text_conversations`, `inkbox_get_text_conversation` (conversation-ID aware, groups included by default)

@@ -1,4 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+vi.mock("../../src/a2a-guard.js", async (original) => ({
+  ...await original<typeof import("../../src/a2a-guard.js")>(),
+  requireGuardedReplies: vi.fn(async () => {}),
+}));
+
 import {
   clearActiveA2ATurn,
   setActiveA2ATurn,
@@ -186,10 +191,7 @@ describe("registerA2ATools", () => {
       const completion = contextualTools("a2a:identity-1:context-1")
         .get("inkbox_a2a_complete")!
         .execute("turn-1", { text: "Done." });
-      await Promise.resolve();
-      await Promise.resolve();
-
-      expect(beforeReplyIntent).toHaveBeenCalledTimes(1);
+      await vi.waitFor(() => expect(beforeReplyIntent).toHaveBeenCalledTimes(1));
       expect(identity.a2aReply).not.toHaveBeenCalled();
 
       releaseProgress();

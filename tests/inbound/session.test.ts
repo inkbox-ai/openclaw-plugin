@@ -1,5 +1,10 @@
 import { MODEL_REFUSAL_REPLIES } from "@inkbox/sdk";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+vi.mock("../../src/a2a-guard.js", async (original) => ({
+  ...await original<typeof import("../../src/a2a-guard.js")>(),
+  requireGuardedReplies: vi.fn(async () => {}),
+}));
+
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -685,6 +690,25 @@ describe("createInkboxSessionBridge", () => {
     hostedRegistryMock.entries = {};
     hostedRegistryMock.writes = [];
     resetHostedSmsToolCapturesForTest();
+  });
+
+  it("refuses A2A admission before acknowledgement on an older SDK", async () => {
+    const { requireGuardedReplies, upgradeMessage } = await import("../../src/a2a-guard.js");
+    vi.mocked(requireGuardedReplies).mockRejectedValueOnce(new Error(upgradeMessage));
+    const { runtime, a2aReply } = createRuntime();
+    const channelRuntime = createChannelRuntime();
+    const bridge = createInkboxSessionBridge({
+      cfg: {}, account: { accountId: "default", config: { identity: "smoke-agent" } } as any,
+      runtime: runtime as any, channelRuntime,
+    });
+    try {
+      await expect(bridge.handlers.onA2A?.({
+        id: "event", event_type: "a2a.task.message",
+        data: { task_id: "task-1", context_id: "context-1", message_id: "message-1" },
+      })).rejects.toThrow(/Upgrade the SDK/);
+      expect(a2aReply).not.toHaveBeenCalled();
+      expect(channelRuntime.inbound.dispatchReply).not.toHaveBeenCalled();
+    } finally { await bridge.shutdownA2A(); }
   });
 
   it("reconciles a hosted call once using the authoritative number and full transcript", async () => {

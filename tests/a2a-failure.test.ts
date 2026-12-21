@@ -1,4 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
+vi.mock("../src/a2a-guard.js", async (original) => ({
+  ...await original<typeof import("../src/a2a-guard.js")>(),
+  requireGuardedReplies: vi.fn(async () => {}),
+}));
+
 import { a2aFailureShape, settleCaughtA2AFailure } from "../src/a2a-failure.js";
 
 function fixture(state = "working") {
