@@ -46,26 +46,13 @@ jobs:
 
       # Keep the published dependency floor above. Exercise hosted recovery
       # against an immutable SDK checkout until the conversation export ships.
-      - name: Check out conversation SDK
+      - uses: ./.github/actions/guarded-replies
         if: matrix.node-version == 22
-        uses: actions/checkout@v7
-        with:
-          repository: inkbox-ai/inkbox
-          ref: e9854d69b00538a029c2a18460c0a3ef4077c8fe
-          path: sdk-candidate
-          sparse-checkout: sdk/typescript
-          persist-credentials: false
-      - name: Verify hosted recovery with the candidate SDK
+      - name: Verify guarded replies and hosted recovery with the candidate SDK
         if: matrix.node-version == 22
         run: |
-          sdk="$GITHUB_WORKSPACE/sdk-candidate/sdk/typescript"
-          # Build only the SDK with its own package-lock.json. Keep the host on frozen pnpm.
-          npm --prefix "$sdk" ci --ignore-scripts
-          npm --prefix "$sdk" run build
-          mv node_modules/@inkbox/sdk node_modules/@inkbox/sdk-floor
-          ln -s "$sdk" node_modules/@inkbox/sdk
-          node --input-type=module -e 'import { refreshConversation } from "@inkbox/sdk/conversation"'
-          node_modules/.bin/vitest run --no-file-parallelism tests/conversation.test.ts \
+          npm --prefix node_modules/@inkbox/sdk test -- tests/a2a.test.ts -t "forwards both IDs on guarded"
+          node_modules/.bin/vitest run --no-file-parallelism tests/a2a-guard.test.ts tests/conversation.test.ts \
             tests/inbound/session.test.ts tests/inbound/companion.test.ts tests/a2a-registry.test.ts
 
   # Run the full suite, including host contracts, against the latest OpenClaw.

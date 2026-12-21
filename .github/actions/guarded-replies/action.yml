@@ -1,0 +1,25 @@
+name: Install guarded reply SDK
+description: Exercise worker replies with the pinned candidate until the guarded SDK ships.
+runs:
+  using: composite
+  steps:
+    - uses: actions/checkout@v7
+      with:
+        repository: inkbox-ai/inkbox
+        ref: e9854d69b00538a029c2a18460c0a3ef4077c8fe
+        path: sdk-candidate
+        sparse-checkout: sdk/typescript
+        persist-credentials: false
+    - shell: bash
+      run: |
+        set -euo pipefail
+        # Keep the plugin on its normal dependency graph apart from this SDK.
+        sdk="$GITHUB_WORKSPACE/sdk-candidate/sdk/typescript"
+        npm --prefix "$sdk" ci --ignore-scripts
+        npm --prefix "$sdk" run build
+        mv node_modules/@inkbox/sdk node_modules/@inkbox/sdk-floor
+        mv "$sdk" node_modules/@inkbox/sdk
+        node --input-type=module -e '
+          import { supportsGuardedA2AReplies, refreshConversation } from "@inkbox/sdk/conversation";
+          if (supportsGuardedA2AReplies !== true) throw Error("Missing guarded A2A replies");
+        '
