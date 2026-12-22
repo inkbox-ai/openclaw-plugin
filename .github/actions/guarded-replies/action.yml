@@ -6,7 +6,7 @@ runs:
     - uses: actions/checkout@v7
       with:
         repository: inkbox-ai/inkbox
-        ref: 44fb8762057dd24b20df4d9571d6c1fe55c0c5a0
+        ref: d12ab833f0cf8862fa4a150e511618073ae701da
         path: sdk-candidate
         sparse-checkout: sdk/typescript
         persist-credentials: false
