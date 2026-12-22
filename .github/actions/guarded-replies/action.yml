@@ -1,9 +1,16 @@
-name: Install guarded reply SDK
-description: Exercise worker replies with the pinned candidate until the guarded SDK ships.
+name: Verify guarded replies
+description: Exercise the installed SDK and optionally test the corresponding SDK source contract.
+inputs:
+  test-source:
+    description: Also verify request fields in the SDK source tree
+    default: 'false'
 runs:
   using: composite
   steps:
+    - shell: bash
+      run: node tests/ci/verify_guarded_replies.mjs
     - uses: actions/checkout@v7
+      if: inputs.test-source == 'true'
       with:
         repository: inkbox-ai/inkbox
         ref: d12ab833f0cf8862fa4a150e511618073ae701da
@@ -11,12 +18,8 @@ runs:
         sparse-checkout: sdk/typescript
         persist-credentials: false
     - shell: bash
+      if: inputs.test-source == 'true'
+      working-directory: sdk-candidate/sdk/typescript
       run: |
-        set -euo pipefail
-        # Keep the plugin on its normal dependency graph apart from this SDK.
-        sdk="$GITHUB_WORKSPACE/sdk-candidate/sdk/typescript"
-        npm --prefix "$sdk" ci --ignore-scripts
-        npm --prefix "$sdk" run build
-        mv node_modules/@inkbox/sdk node_modules/@inkbox/sdk-floor
-        mv "$sdk" node_modules/@inkbox/sdk
-        node tests/ci/verify_guarded_replies.mjs
+        npm ci --ignore-scripts
+        npm test -- tests/a2a.test.ts -t "forwards both IDs on guarded"

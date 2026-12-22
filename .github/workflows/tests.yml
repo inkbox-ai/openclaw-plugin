@@ -44,14 +44,13 @@ jobs:
           node tests/ci/verify_package.mjs
           node tests/ci/verify_installed_package.mjs
 
-      # Keep the published dependency floor above. Exercise hosted recovery
-      # against an immutable SDK checkout until the conversation export ships.
       - uses: ./.github/actions/guarded-replies
         if: matrix.node-version == 22
-      - name: Verify guarded replies and hosted recovery with the candidate SDK
+        with:
+          test-source: 'true'
+      - name: Verify hosted recovery with the installed SDK
         if: matrix.node-version == 22
         run: |
-          npm --prefix node_modules/@inkbox/sdk test -- tests/a2a.test.ts -t "forwards both IDs on guarded"
           node_modules/.bin/vitest run --no-file-parallelism tests/a2a-guard.test.ts tests/conversation.test.ts \
             tests/inbound/session.test.ts tests/inbound/companion.test.ts tests/a2a-registry.test.ts
 

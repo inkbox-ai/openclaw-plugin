@@ -71,8 +71,8 @@ describe("CI resilience contracts", () => {
       if (name === "tests.yml" || name === "live-a2a.yml") {
         expect(workflow).toContain("uses: ./.github/actions/guarded-replies");
         const action = readFileSync(".github/actions/guarded-replies/action.yml", "utf8");
-        expect(action).toContain('npm --prefix "$sdk" ci --ignore-scripts');
-        expect(action).toMatch(/ref: [0-9a-f]{40}\n/);
+        expect(action).toContain("node tests/ci/verify_guarded_replies.mjs");
+        expect(action).not.toContain("node_modules/@inkbox/sdk");
       }
     }
   });

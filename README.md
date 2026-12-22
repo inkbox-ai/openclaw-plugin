@@ -46,7 +46,7 @@ npm install -g openclaw@latest
 
 ## Quick Start
 
-If this agent receives A2A tasks, it needs `@inkbox/sdk` 0.7.63 or later with guarded replies. Versions through 0.7.62 cannot safely acknowledge or reply to incoming tasks. Keep your existing plugin installed until the compatible SDK is available.
+This plugin requires `@inkbox/sdk` 0.7.63 or later for guarded A2A replies. Older SDKs cannot safely acknowledge or reply to incoming tasks.
 
 Run these from the plugin checkout after the OpenClaw prerequisite above is installed:
 
@@ -377,7 +377,7 @@ Ordinary DMs stay inline and mentions in channels can start native threads. Unad
 
 Slack turns receive Slack-specific formatting instructions, and ordinary Markdown links/bold are repaired outside code blocks. Local files (1 byte–10 MiB) can be uploaded with `inkbox_slack_upload_file`; local media returned by the host is also uploaded to the original reply thread. Within one source turn, identical bytes to the same destination reuse the first upload receipt even if later filename/caption metadata differs. A local path or Markdown image is not a delivered file. Only a confirmed successful upload is delivery proof; unknown outcomes remain recorded and must not be blindly resent.
 
-Native tool activity appears in one source-owned progress surface, separate from approvals and final answers. SDK `0.7.16` or newer can use native task streams when supported by the workspace and the original thread/recipient context. The published `0.7.15` baseline uses one ordinary status message edited in place. Scope presence alone does not prove native support; an uncertain native write never causes a second fallback message. Automatic reconciliation is bounded, and definitive unknown outcomes remain inspectable without repeated provider reads. Pending operation keys and confirmed stream IDs survive restart; unresolved old-SDK edits remain fenced when read-only lookup is unavailable. Progress journals require a local hard-link-capable filesystem; do not share the same plugin state directory between containers with separate PID namespaces. Shutdown pauses a card without claiming a confirmed Stop; restart reconciles the original durable job before updating it.
+Native tool activity appears in one source-owned progress surface, separate from approvals and final answers. The SDK can use native task streams when supported by the workspace and the original thread/recipient context. Otherwise the plugin edits one ordinary status message in place. Scope presence alone does not prove native support; an uncertain native write never causes a second fallback message. Automatic reconciliation is bounded, and definitive unknown outcomes remain inspectable without repeated provider reads. Pending operation keys and confirmed stream IDs survive restart; unresolved old-SDK edits remain fenced when read-only lookup is unavailable. Progress journals require a local hard-link-capable filesystem; do not share the same plugin state directory between containers with separate PID namespaces. Shutdown pauses a card without claiming a confirmed Stop; restart reconciles the original durable job before updating it.
 
 Working indicators follow the **outgoing destination**: inline replies use eyes on the source; native subthreads use Slack processing/suspended/active state and never reaction fallbacks. Approval waits suspend the native thread. Overlapping work is aggregated, bounded status retries do not affect delivery, and shutdown/restart cleanup retains unresolved operations.
 

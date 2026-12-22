@@ -9,8 +9,8 @@ importers:
   .:
     dependencies:
       '@inkbox/sdk':
-        specifier: '>=0.7.54 <1.0.0'
-        version: 0.7.54
+        specifier: '>=0.7.63 <1.0.0'
+        version: 0.7.63
       json5:
         specifier: ^2.2.3
         version: 2.2.3
@@ -371,8 +371,8 @@ packages:
     peerDependencies:
       hono: ^4
 
-  '@inkbox/sdk@0.7.54':
-    resolution: {integrity: sha512-myYJtMFFy3Sr4EJt+VSK+qcN/Yet7naYKfiphBTR5/QGle1aK0zUQ8ztJf2f+7yuojA6/6gj7+wrq56Bg4gAVQ==}
+  '@inkbox/sdk@0.7.63':
+    resolution: {integrity: sha512-bYlRrqPyYXccqkWeqcTFCxhcVlYeJlLEZX225YzLNCEgw+XYGEdSLjDR3zB7DTU9GgZ3N+rjVhLszrk5rOWqhw==}
     engines: {node: '>=22'}
 
   '@isaacs/fs-minipass@4.0.1':
@@ -1270,6 +1270,7 @@ packages:
   glob@13.0.6:
     resolution: {integrity: sha512-Wjlyrolmm8uDpm/ogGyXZXb1Z+Ca2B8NbJwqBVg0axK9GbBeoS7yGV6vjXnYdGm6X53iehEuxxbyiKp8QmN4Vw==}
     engines: {node: 18 || 20 || >=22}
+    deprecated: Old versions of glob are not supported, and contain widely publicized security vulnerabilities, which have been fixed in the current version. Please update. Support for old versions may be purchased (at exorbitant rates) by contacting i@izs.me
 
   google-auth-library@10.6.2:
     resolution: {integrity: sha512-e27Z6EThmVNNvtYASwQxose/G57rkRuaRbQyxM2bvYLLX/GqWZ5chWq2EBoUchJbCc57eC9ArzO5wMsEmWftCw==}
@@ -1675,6 +1676,10 @@ packages:
     resolution: {integrity: sha512-llQsMLSUDUPT44jdrU/O37qlnifitDP+ZwrmmZcoSKyLKvtZxpyV0n2/bD/N4tBAAZ/gJEdZU7KMraoK1+XYAg==}
     engines: {node: '>= 0.10'}
 
+  proxy-from-env@2.1.0:
+    resolution: {integrity: sha512-cJ+oHTW1VAEa8cJslgmUZrc+sjRKgAKl3Zyse6+PV38hZe/V6Z14TbCuXcan9F9ghlz4QrFr2c92TNF82UkYHA==}
+    engines: {node: '>=10'}
+
   punycode.js@2.3.1:
     resolution: {integrity: sha512-uxFIHU0YlHYhDQtV4R9J6a52SLx28BCjT+4ieh7IGbgwVJWO+km431c4yRlREUAsAmt/uMjQUyQHNEPf0M39CA==}
     engines: {node: '>=6'}
@@ -1810,6 +1815,14 @@ packages:
 
   sisteransi@1.0.5:
     resolution: {integrity: sha512-bLGGlR1QxBcynn2d5YmDX4MGjlZvy2MRBDRNHLJ8VI6l6+9FUiyTFNJ0IveOSP0bcXgVDPRcfGqA0pjaqUpfVg==}
+
+  smart-buffer@4.2.0:
+    resolution: {integrity: sha512-94hK0Hh8rPqQl2xXc3HsaBoOXKV20MToPkcXvwbISWLEs+64sBq5kFgn2kJDHb1Pry9yrP0dxrCI9RRci7RXKg==}
+    engines: {node: '>= 6.0.0', npm: '>= 3.0.0'}
+
+  socks@2.8.11:
+    resolution: {integrity: sha512-2H/uQ7+SNP0hK16RorTak0mWrFoqo4AnAVGSUl2dT07obgWdWt9grml+VDl1LklgUOPWM4Abo0u86Cvp8vFjYw==}
+    engines: {node: '>= 10.0.0', npm: '>= 3.0.0'}
 
   source-map-js@1.2.1:
     resolution: {integrity: sha512-UXWMKhLOwVKb728IUtQPXxfYU+usdybtUrK/8uGE8CQMvrhOpwvzDBwj0QhSL7MQc7vIsISBG8VQ8+IDQxpfQA==}
@@ -2606,12 +2619,14 @@ snapshots:
     dependencies:
       hono: 4.12.18
 
-  '@inkbox/sdk@0.7.54':
+  '@inkbox/sdk@0.7.63':
     dependencies:
       '@peculiar/x509': 2.0.0
       ajv: 8.20.0
       hash-wasm: 4.12.0
+      proxy-from-env: 2.1.0
       reflect-metadata: 0.2.2
+      socks: 2.8.11
       undici: 7.29.1
 
   '@isaacs/fs-minipass@4.0.1':
@@ -3941,6 +3956,8 @@ snapshots:
       forwarded: 0.2.0
       ipaddr.js: 1.9.1
 
+  proxy-from-env@2.1.0: {}
+
   punycode.js@2.3.1: {}
 
   pvtsutils@1.3.6:
@@ -4117,6 +4134,13 @@ snapshots:
   signal-exit@3.0.7: {}
 
   sisteransi@1.0.5: {}
+
+  smart-buffer@4.2.0: {}
+
+  socks@2.8.11:
+    dependencies:
+      ip-address: 10.2.0
+      smart-buffer: 4.2.0
 
   source-map-js@1.2.1: {}
 
