@@ -65,7 +65,15 @@ describe("CI resilience contracts", () => {
         "utf8",
       );
       expect(workflow).toContain("pnpm@10.28.0 install --frozen-lockfile");
-      expect(workflow).not.toMatch(/^\s*npm (?:ci|install)/m);
+      const npmInstalls = workflow.split("\n").map((line) => line.trim())
+        .filter((line) => /^npm\s+.*\b(?:ci|install)\b/.test(line));
+      expect(npmInstalls).toEqual([]);
+      if (name === "tests.yml" || name === "live-a2a.yml") {
+        expect(workflow).toContain("uses: ./.github/actions/guarded-replies");
+        const action = readFileSync(".github/actions/guarded-replies/action.yml", "utf8");
+        expect(action).toContain("node tests/ci/verify_guarded_replies.mjs");
+        expect(action).not.toContain("node_modules/@inkbox/sdk");
+      }
     }
   });
 

@@ -1,3 +1,4 @@
+import { hasConversationContext } from "./conversation.js";
 import { snapshotHasVoiceNote, voiceNoteContext, voiceNoteMessage } from "../voice-notes.js";
 import { whatsappGroup, validWhatsAppGroup, renderWhatsAppMentions, renderWhatsAppReplyContext } from "../whatsapp-groups.js";
 import { isUnsupportedWhatsAppShape, whatsappDestinationEvidence, WhatsAppReadinessPending, whatsappAttachments, whatsappReady, whatsappDeliveryContext, type WhatsAppSendRejection } from "../whatsapp.js";
@@ -1004,6 +1005,12 @@ export function createCompanionReceiver(opts: {
       const route: SlackRoute = job.event._openclawSlack.route;
       if (m.phase !== "ordinary" && (reply.connectionId !== route.connectionId || reply.slackConversationId !== route.conversationId)) throw new Error("Slack reply scope changed.");
       reply = { ...reply, connectionId: route.connectionId, slackConversationId: route.conversationId, threadTs: route.threadTs, slackRoute: route };
+    }
+    // The snapshot still verifies the sponsor and reply route. Only the live
+    // message belongs in the transcript when history is supplied separately.
+    if (hasConversationContext(job.event)) {
+      body = "";
+      voiceNoteInSnapshot = false;
     }
     const mentioned = m.channel === "whatsapp" ? await renderWhatsAppMentions(opts.runtime, message, opts.config.identity ?? "agent") : undefined;
     if (!body) {

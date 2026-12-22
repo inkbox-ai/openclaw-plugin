@@ -44,6 +44,16 @@ jobs:
           node tests/ci/verify_package.mjs
           node tests/ci/verify_installed_package.mjs
 
+      - uses: ./.github/actions/guarded-replies
+        if: matrix.node-version == 22
+        with:
+          test-source: 'true'
+      - name: Verify hosted recovery with the installed SDK
+        if: matrix.node-version == 22
+        run: |
+          node_modules/.bin/vitest run --no-file-parallelism tests/a2a-guard.test.ts tests/conversation.test.ts \
+            tests/inbound/session.test.ts tests/inbound/companion.test.ts tests/a2a-registry.test.ts
+
   # Run the full suite, including host contracts, against the latest OpenClaw.
   contract-pr:
     runs-on: blacksmith-2vcpu-ubuntu-2404

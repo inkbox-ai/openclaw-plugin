@@ -14,6 +14,18 @@ export interface A2ARegistryData {
     handle?: string;
   };
   parts?: Array<Record<string, unknown>>;
+  _inkboxBackground?: string;
+  _inkboxActivation?: string;
+  _inkboxReceipt?: string;
+  _inkboxRefreshFailedAt?: number;
+  _inkboxRefreshAttempts?: number;
+  _inkboxRefreshRetryAt?: number;
+  _inkboxHandoffAttempts?: number;
+  _inkboxHandoffRetryAt?: number;
+  _inkboxHandoffDenial?: { reason: "message_limit" | "refused"; since: number };
+  _inkboxHandoffCause?: "revoked" | "refused" | "expired";
+  _inkboxHandoffReview?: "message_limit" | "quota" | "refused" | "exhausted" | "unassigned";
+  _inkboxHandoffFailed?: boolean;
 }
 
 export interface A2ARegistryEntry {
@@ -24,6 +36,7 @@ export interface A2ARegistryEntry {
   data: A2ARegistryData;
   progress?: A2AProgressJournal;
   replyIntentFenced?: boolean;
+  nativeSubmitted?: boolean;
   updatedAt: number;
 }
 
@@ -97,6 +110,7 @@ export async function writeA2ARegistry(
       data,
       progress: existing?.progress,
       replyIntentFenced: existing?.replyIntentFenced,
+      nativeSubmitted: existing?.nativeSubmitted,
       updatedAt: now,
     };
   });
@@ -120,6 +134,21 @@ export async function refreshA2ARegistryData(
     };
   });
   return result;
+}
+
+export async function fenceA2ASubmission(key: string): Promise<void> {
+  await mutateA2ARegistry((registry, now) => {
+    const entry = registry[key];
+    const hosted = entry?.state === "queued" && entry.data._inkboxActivation &&
+      entry.data._inkboxActivation === process.env.INKBOX_HOSTED_ACTIVATION_ID;
+    if (!entry || entry.nativeSubmitted || entry.replyIntentFenced ||
+        (entry.state !== "running" && !hosted)) {
+      throw new Error("A2A turn no longer pending.");
+    }
+    entry.state = "running";
+    entry.nativeSubmitted = true;
+    entry.updatedAt = now;
+  });
 }
 
 export async function fenceA2AReplyIntent(key: string): Promise<void> {

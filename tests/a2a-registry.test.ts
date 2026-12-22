@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   a2aRegistryPath,
+  fenceA2ASubmission,
   fenceA2AReplyIntent,
   readA2ARegistry,
   refreshA2ARegistryData,
@@ -128,4 +129,24 @@ describe("A2A durable progress journal", () => {
       progress: { acknowledgement: "pending" },
     });
   });
+});
+
+it("does not submit a recovered task twice", async () => {
+  const data = { task_id: "task", context_id: "context", message_id: "message", _inkboxBackground: "ref" };
+  await writeA2ARegistry("key", data, "running");
+  await fenceA2ASubmission("key");
+  await writeA2ARegistry("key", data, "running");
+  expect((await readA2ARegistry()).key?.data._inkboxBackground).toBe("ref");
+  await expect(fenceA2ASubmission("key")).rejects.toThrow();
+});
+
+it("fences a queued hosted turn once and only for the admitting activation", async () => {
+  const data = { task_id: "task", context_id: "context", message_id: "message", _inkboxActivation: "first" };
+  await writeA2ARegistry("key", data, "queued");
+  vi.stubEnv("INKBOX_HOSTED_ACTIVATION_ID", "other");
+  await expect(fenceA2ASubmission("key")).rejects.toThrow();
+  vi.stubEnv("INKBOX_HOSTED_ACTIVATION_ID", "first");
+  await fenceA2ASubmission("key");
+  expect((await readA2ARegistry()).key).toMatchObject({ state: "running", nativeSubmitted: true });
+  await expect(fenceA2ASubmission("key")).rejects.toThrow();
 });

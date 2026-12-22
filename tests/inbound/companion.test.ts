@@ -359,6 +359,51 @@ describe("Companion host boundary", () => {
     await dispatchInbound(failed, s.bridge.handlers);
     expect(s.dispatchReply).toHaveBeenCalledTimes(1);
   });
+  it("refuses a conversation marker without a fresh source reference", async () => {
+    const s = setup();
+    await dispatchInbound({ ...event(), _inkboxConversation: true }, s.bridge.handlers);
+    await settle(s.bridge);
+    expect(s.dispatchReply).not.toHaveBeenCalled();
+  });
+  it("uses the verified sponsor but keeps separately supplied history outside the live turn", async (context) => {
+    const sdk = "@inkbox/sdk/conversation";
+    try {
+      await import(sdk);
+    } catch (error: any) {
+      if (error.code === "ERR_PACKAGE_PATH_NOT_EXPORTED" || /Missing "\.\/conversation" specifier/.test(error.message)) return context.skip();
+      throw error;
+    }
+    vi.stubEnv("INKBOX_DELIVERY_MODE", "local");
+    vi.stubEnv("INKBOX_HOSTED_ACTIVATION_ID", "active");
+    try {
+      const s = setup();
+      const input = event();
+      Object.assign(input.data.message!, { direction: "inbound" });
+      const delivery = {
+        ...input,
+        hosted_delivery: {
+          version: 1, activation_id: "active", event_id: input.id, starts_agent: true,
+          conversation: {
+            version: 1, mode: "persistent", organization_id: "org", identity_id: s.identity.id,
+            activation_id: "active", execution_id: "run", scope_revision: "one", channel: "email",
+            conversation_id: "conversation-one", trigger_id: input.id, live_ids: ["source-1"],
+            history: [], facts: ["temporary background"], memories: [], recent: [], truncated: false,
+          },
+        },
+      };
+      const refreshHostedConversation = vi.fn(async () => delivery);
+      Object.assign(s.identity, { refreshHostedConversation });
+      await dispatchInbound(delivery, s.bridge.handlers);
+      await settle(s.bridge);
+      expect(s.api.loadInitialization).toHaveBeenCalledOnce();
+      expect(refreshHostedConversation).toHaveBeenCalledWith({ activationId: "active", eventId: input.id });
+      expect(s.dispatchReply).toHaveBeenCalledOnce();
+      const message = s.dispatchReply.mock.calls[0]![0].ctxPayload.message.bodyForAgent;
+      expect(message).toContain("Sponsor follow-up");
+      expect(message).not.toContain("Fred (history)");
+      expect(message).not.toContain("temporary background");
+    } finally { vi.unstubAllEnvs(); }
+  });
   it("uses the saved reply anchor without rereading activation authorization", async () => {
     const s = setup();
     await dispatchInbound(event(), s.bridge.handlers); await settle(s.bridge);

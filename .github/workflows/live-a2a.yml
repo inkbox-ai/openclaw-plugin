@@ -32,7 +32,26 @@ concurrency:
   queue: max
 
 jobs:
+  reply-contract:
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 3
+    outputs:
+      available: ${{ steps.check.outputs.available }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check the live worker reply contract before creating tasks
+        id: check
+        env:
+          API_ORIGIN: https://inkbox.ai
+        run: |
+          set -eo pipefail
+          python3 -m unittest discover -s tests/ci -p test_a2a_contract.py
+          curl -fsSL --retry 2 --connect-timeout 5 --max-time 20 "${API_ORIGIN%/}/openapi.json" |
+            python3 tests/ci/a2a_contract.py
+
   a2a:
+    needs: reply-contract
+    if: needs.reply-contract.outputs.available == 'true'
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 40
     strategy:
@@ -72,6 +91,8 @@ jobs:
           npx --yes pnpm@10.28.0 add --save-dev --lockfile=false \
             openclaw@latest
           npm run build
+
+      - uses: ./.github/actions/guarded-replies
 
       - name: Install the matching OpenClaw host
         uses: ./.github/actions/install-openclaw-host

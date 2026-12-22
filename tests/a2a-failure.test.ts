@@ -1,4 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
+vi.mock("../src/a2a-guard.js", async (original) => ({
+  ...await original<typeof import("../src/a2a-guard.js")>(),
+  requireGuardedReplies: vi.fn(async () => {}),
+}));
+
 import { a2aFailureShape, settleCaughtA2AFailure } from "../src/a2a-failure.js";
 
 function fixture(state = "working") {
@@ -8,7 +13,7 @@ function fixture(state = "working") {
       a2aTask: vi.fn(async () => ({ state })),
       a2aReply: vi.fn(async () => ({ state: "failed" })),
     },
-    taskId: "task-test", signal: controller.signal, controller,
+    taskId: "task-test", messageId: "caller-test", signal: controller.signal, controller,
     beforeFail: vi.fn(async () => {}),
   };
 }
@@ -23,7 +28,7 @@ describe("caught A2A execution failures", () => {
     expect(await settleCaughtA2AFailure(p)).toBe("finalized");
     expect(p.identity.a2aReply).toHaveBeenCalledOnce();
     expect(p.identity.a2aReply).toHaveBeenCalledWith("task-test", {
-      intent: "fail", text: "The worker could not finish this task because its execution failed.",
+      intent: "fail", expectedCallerMessageId: "caller-test", text: "The worker could not finish this task because its execution failed.",
     });
   });
 

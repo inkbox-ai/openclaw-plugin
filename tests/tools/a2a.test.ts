@@ -1,4 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+vi.mock("../../src/a2a-guard.js", async (original) => ({
+  ...await original<typeof import("../../src/a2a-guard.js")>(),
+  requireGuardedReplies: vi.fn(async () => {}),
+}));
+
 import {
   clearActiveA2ATurn,
   setActiveA2ATurn,
@@ -156,7 +161,7 @@ describe("registerA2ATools", () => {
       expect(identity.a2aReply).not.toHaveBeenCalled();
       const asked = await contextualTools(sessionKey).get("inkbox_a2a_ask_caller")!.execute("graph-call", { text: "Access code?" });
       expect(asked.isError).not.toBe(true);
-      expect(identity.a2aReply).toHaveBeenCalledWith("graph-task", { intent: "ask_caller", text: "Access code?" });
+      expect(identity.a2aReply).toHaveBeenCalledWith("graph-task", { intent: "ask_caller", expectedCallerMessageId: "graph-message", text: "Access code?" });
       expect(context.replyIntentCommitted).toBe(true);
     } finally { clearActiveA2ATurn(sessionKey, context); }
     identity.a2aReply.mockClear();
@@ -186,16 +191,14 @@ describe("registerA2ATools", () => {
       const completion = contextualTools("a2a:identity-1:context-1")
         .get("inkbox_a2a_complete")!
         .execute("turn-1", { text: "Done." });
-      await Promise.resolve();
-      await Promise.resolve();
-
-      expect(beforeReplyIntent).toHaveBeenCalledTimes(1);
+      await vi.waitFor(() => expect(beforeReplyIntent).toHaveBeenCalledTimes(1));
       expect(identity.a2aReply).not.toHaveBeenCalled();
 
       releaseProgress();
       await completion;
       expect(identity.a2aReply).toHaveBeenCalledWith("task-1", {
         intent: "complete",
+        expectedCallerMessageId: "message-1",
         text: "Done.",
       });
     } finally {

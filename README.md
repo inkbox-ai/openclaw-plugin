@@ -46,6 +46,8 @@ npm install -g openclaw@latest
 
 ## Quick Start
 
+This plugin requires `@inkbox/sdk` 0.7.63 or later for guarded A2A replies. Older SDKs cannot safely acknowledge or reply to incoming tasks.
+
 Run these from the plugin checkout after the OpenClaw prerequisite above is installed:
 
 ```bash
@@ -56,6 +58,8 @@ npm run build
 openclaw --version
 openclaw plugins install -l --force --accept-capabilities ./
 ```
+
+Before enabling incoming A2A tasks, run `node tests/ci/verify_guarded_replies.mjs` in the built checkout to check the SDK that the plugin actually loads.
 
 Configure Inkbox:
 
@@ -373,7 +377,7 @@ Ordinary DMs stay inline and mentions in channels can start native threads. Unad
 
 Slack turns receive Slack-specific formatting instructions, and ordinary Markdown links/bold are repaired outside code blocks. Local files (1 byte–10 MiB) can be uploaded with `inkbox_slack_upload_file`; local media returned by the host is also uploaded to the original reply thread. Within one source turn, identical bytes to the same destination reuse the first upload receipt even if later filename/caption metadata differs. A local path or Markdown image is not a delivered file. Only a confirmed successful upload is delivery proof; unknown outcomes remain recorded and must not be blindly resent.
 
-Native tool activity appears in one source-owned progress surface, separate from approvals and final answers. SDK `0.7.16` or newer can use native task streams when supported by the workspace and the original thread/recipient context. The published `0.7.15` baseline uses one ordinary status message edited in place. Scope presence alone does not prove native support; an uncertain native write never causes a second fallback message. Automatic reconciliation is bounded, and definitive unknown outcomes remain inspectable without repeated provider reads. Pending operation keys and confirmed stream IDs survive restart; unresolved old-SDK edits remain fenced when read-only lookup is unavailable. Progress journals require a local hard-link-capable filesystem; do not share the same plugin state directory between containers with separate PID namespaces. Shutdown pauses a card without claiming a confirmed Stop; restart reconciles the original durable job before updating it.
+Native tool activity appears in one source-owned progress surface, separate from approvals and final answers. The SDK can use native task streams when supported by the workspace and the original thread/recipient context. Otherwise the plugin edits one ordinary status message in place. Scope presence alone does not prove native support; an uncertain native write never causes a second fallback message. Automatic reconciliation is bounded, and definitive unknown outcomes remain inspectable without repeated provider reads. Pending operation keys and confirmed stream IDs survive restart; unresolved old-SDK edits remain fenced when read-only lookup is unavailable. Progress journals require a local hard-link-capable filesystem; do not share the same plugin state directory between containers with separate PID namespaces. Shutdown pauses a card without claiming a confirmed Stop; restart reconciles the original durable job before updating it.
 
 Working indicators follow the **outgoing destination**: inline replies use eyes on the source; native subthreads use Slack processing/suspended/active state and never reaction fallbacks. Approval waits suspend the native thread. Overlapping work is aggregated, bounded status retries do not affect delivery, and shutdown/restart cleanup retains unresolved operations.
 
@@ -486,8 +490,10 @@ Required by default:
   state/role, keyword, timestamp, cursor, and limit filters as applicable.
 - Inbound A2A tasks are delivered into isolated context sessions. During those
   turns, `inkbox_a2a_complete`, `inkbox_a2a_ask_caller`, and
-  `inkbox_a2a_fail` commit the task outcome explicitly.
-- The dependency floor is `@inkbox/sdk` 0.7.54. Source builds use the published version in `pnpm-lock.yaml`.
+  `inkbox_a2a_fail` commit the task outcome explicitly. Serving tasks requires
+  an SDK with caller guards and stable progress message IDs. Older versions
+  cannot serve inbound tasks, including acknowledgements and progress updates.
+- The Quick Start uses npm to resolve the SDK. Frozen pnpm installs use the version in `pnpm-lock.yaml`.
 - Email reads: `inkbox_list_unread_emails`, `inkbox_list_emails`, `inkbox_get_email`, `inkbox_get_email_thread`
 - SMS reads: `inkbox_list_text_conversations`, `inkbox_get_text_conversation` (conversation-ID aware, groups included by default)
 - iMessage reads: `inkbox_list_imessage_conversations`, `inkbox_get_imessage_conversation`
@@ -607,6 +613,14 @@ The package includes all `skills/*/SKILL.md` files in npm tarballs.
 | `inkbox-notes-memory` | Saving, retrieving, or updating Inkbox notes |
 | `inkbox-credential-use` | Fetching vault credentials or TOTP codes |
 | `inkbox-outreach-sequence` | Multi-step outreach over email/SMS |
+
+## Hosted conversation context
+
+On compatible hosted installations, OpenClaw can use recent conversation history and contact notes as read-only background for the current turn. The incoming message remains a separate request. The plugin does not import the background into your saved chat. If you disable contact memories, those memories are omitted.
+
+An isolated turn can use only the tools available for that delivery. For an incoming agent task, it can read that task and send a worker reply. It cannot start a new task.
+
+Conversation deliveries require an Inkbox SDK with the `@inkbox/sdk/conversation` entry point. On managed hosts, deploy the conversation-context API before upgrading this plugin. Incoming A2A turns refresh their authorization through that endpoint even when the original event has no conversation history.
 
 ## Development Commands
 

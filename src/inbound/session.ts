@@ -1,3 +1,4 @@
+import { requireGuardedReplies, upgradeMessage } from "../a2a-guard.js";
 import { anyInboundContactAllowed, dispatchInbound, resolveRemoteContactIds } from "./dispatch.js";
 import { VoiceNoteInbox, VoiceNoteNotAdmitted, pollVoiceNote, voiceNoteContext } from "../voice-notes.js";
 import { whatsappGroup, validWhatsAppGroup, validWhatsAppCompanion } from "../whatsapp-groups.js";
@@ -6,7 +7,7 @@ import { sendWhatsAppReplyFile, assertWhatsAppText, isUnsupportedWhatsAppShape, 
 import { slackMrkdwn } from "../slack-style.js";
 import { trackNativeOwner } from "../native-owner.js";
 import { terminalReceipt } from "../terminal-reply.js";
-import { acquireNativeSource, type NativeSource } from "../native-source.js";
+import { acquireNativeSource, activeNativeSource, type NativeSource } from "../native-source.js";
 import { join } from "node:path";
 import { homedir } from "node:os";
 import { statePaths } from "../state.js";
@@ -15,6 +16,7 @@ import { createSlackActivity } from "../slack-activity.js";
 import { createSlackProgress, type ProgressResource } from "../slack-progress.js";
 import { uploadSlackSourceFile } from "../slack-files.js";
 import { fileURLToPath } from "node:url";
+import { hasConversationContext, prepareDelivery, registerBackground, takeBackground } from "./conversation.js";
 import { contextBuffer } from "./context-buffer.js";
 import { ensureNativeApprovalContext, nativeApprovalScope, resolveNativeApproval, trackNativeApprovalTurn, type NativeApprovalBinding } from "./native-approvals.js";
 import { verifyNativeIMessageTarget } from "../imessage-threading.js";
@@ -26,7 +28,7 @@ import { isInkboxSilentReply, transformInkboxReplyPayload, withInkboxGroupSilenc
 import { canonicalInkboxSessionOverride } from "../session-key.js";
 import { renderComputerEvent } from "./computer-events.js";
 import { COMPANION_MAX_BYTES, createCompanionReceiver, type CompanionReply, type CompanionInput, type CompanionEventState } from "./companion.js";
-import { a2aFailureShape, settleCaughtA2AFailure } from "../a2a-failure.js";
+import { a2aFailureShape, handoffRefusal, settleCaughtA2AFailure } from "../a2a-failure.js";
 import { INKBOX_HD_AUDIO_FORMAT, RealtimeCallAudio } from "../realtime-audio.js";
 import { createHash, randomUUID } from "node:crypto";
 import { verifyWebhook } from "@inkbox/sdk";
@@ -62,6 +64,7 @@ import {
   type ActiveA2ATurn,
 } from "../a2a-context.js";
 import {
+  fenceA2ASubmission,
   fenceA2AReplyIntent,
   readA2ARegistry,
   refreshA2ARegistryData,
@@ -69,6 +72,7 @@ import {
   writeA2ARegistry,
   type A2AProgressJournal,
   type A2ARegistryData,
+  type A2ARegistryEntry,
 } from "../a2a-registry.js";
 import { beginA2AProgressActivityCapture } from "../a2a-progress-activity.js";
 import {
@@ -80,6 +84,7 @@ import {
 } from "../a2a-progress.js";
 import { findDelegationByTask } from "../a2a-delegations.js";
 import {
+  fenceHostedCallSubmission,
   hostedCallRegistryKey,
   readHostedCallRegistry,
   writeHostedCallRegistryEntry,
@@ -279,8 +284,10 @@ export interface InkboxSessionBridge {
   wsHandler: InkboxWsHandler;
   activeCalls: Map<string, ActiveCall>;
   eventState(eventId: string): Promise<CompanionEventState>;
-  /** A classified model failure is reported as `{ state: "failed", code }`. */
-  deliveryState(event: Record<string, any>): Promise<CompanionEventState>;
+  /** A classified model or pre-submission failure is reported as `{ state: "failed", code }`. */
+  deliveryState(event: Record<string, any>): Promise<CompanionEventState | { state: "failed"; code: "native_dispatch_failed" }>;
+  /** Called inside the original managed delivery, never by detached startup work. */
+  resumeA2A(event: Record<string, any>): Promise<boolean>;
   catchUpA2A(): Promise<void>;
   catchUpHostedCalls(): Promise<void>;
   catchUpCompanion(): Promise<void>;
@@ -400,6 +407,8 @@ function hostedSmsRecoveryPhase(
   | { phase: "correction"; reason: "pre_send_validation" | "content_rejected" }
   | { phase: "terminal" } {
   const attempts = entry.smsAttempts ?? [];
+  if (entry.submittedPhase === "correction" || (entry.submittedPhase && !attempts.length))
+    return { phase: "terminal" };
   if (attempts.length === 0) return { phase: "initial" };
   if (
     attempts.length === 1 &&
@@ -2548,6 +2557,8 @@ async function dispatchInboundTurn(
     // Throw unless the host confirms the agent ran and the session was recorded.
     confirmDispatch?: boolean;
     a2aContext?: ActiveA2ATurn;
+    preparedConversation?: { background: Awaited<ReturnType<typeof takeBackground>> };
+    fenceSubmission?: () => Promise<void>;
     hostedSmsSettlement?: {
       accountId: string;
       callId: string;
@@ -2558,8 +2569,12 @@ async function dispatchInboundTurn(
     };
   },
 ): Promise<void> {
+  const needsContext = hasConversationContext(opts.turn.raw) || Boolean(
+    opts.a2aContext && localDeliveryMode() && process.env.INKBOX_HOSTED_ACTIVATION_ID,
+  );
   const core = opts.channelRuntime;
   if (!core?.inbound?.dispatchReply) {
+    if (needsContext) throw new Error("Conversation runtime unavailable.");
     if (opts.turn.companionReply || opts.confirmDispatch) throw new Error("OpenClaw channelRuntime is unavailable for confirmed delivery.");
     opts.logger?.warn?.(
       "Inkbox inbound event received, but OpenClaw channelRuntime is unavailable; dropping event.",
@@ -2603,8 +2618,13 @@ async function dispatchInboundTurn(
   const timestamp = opts.turn.timestamp ?? Date.now();
   const routeAccountId =
     (route as { accountId?: string | null }).accountId ?? opts.account.accountId;
+  // Only the fresh grant determines which transcript is safe to reopen.
+  // An empty projection still has a scope, distinct from legacy sessions.
+  const refresh = async () => takeBackground(opts.turn.raw, await opts.runtime.getIdentity(), opts.account.config.includeContactMemories, opts.a2aContext);
+  let conversation = opts.preparedConversation ? opts.preparedConversation.background : needsContext ? await refresh() : undefined;
   const baseSessionKey = route.sessionKey;
   const effectiveSessionKey =
+    conversation ? canonicalInkboxSessionOverride(route.agentId, `conversation:${conversation.session_key}`) :
     opts.turn.sessionKeyOverride ? canonicalInkboxSessionOverride(route.agentId, opts.turn.sessionKeyOverride) :
     (opts.turn.mode === "voice"
       ? voiceSessionKey(route.agentId, opts.turn)
@@ -2691,7 +2711,7 @@ async function dispatchInboundTurn(
     message: {
       inboundEventKind: opts.turn.nativeEventKind,
       body,
-      bodyForAgent: messagingTurn || silentSendCapture ? `${opts.turn.body}\n\n${opts.turn.mode === "slack" ? SLACK_REPLY_STYLE + "\n\n" : ""}${approvalMarker}` : opts.turn.body,
+      bodyForAgent: needsContext || messagingTurn || silentSendCapture ? `${opts.turn.body}\n\n${opts.turn.mode === "slack" ? SLACK_REPLY_STYLE + "\n\n" : ""}${approvalMarker}` : opts.turn.body,
       rawBody: opts.turn.rawText ?? opts.turn.body,
       commandBody: opts.turn.commandAuthorized === false ? "" : opts.turn.rawText ?? opts.turn.body,
       envelopeFrom: opts.turn.fromLabel,
@@ -2845,14 +2865,28 @@ async function dispatchInboundTurn(
   };
   const releaseApprovalTurn = trackNativeApprovalTurn(core, approvalBinding);
   const releaseReplyCapture = opts.replyCapture?.trackNativeRun();
+  let releaseBackground: (() => void) | undefined;
   let releaseNativeSource: (() => void) | undefined;
   const acknowledgeBackgroundContext = async () => {
     try { await opts.turn.contextAcknowledged?.(); }
     catch { opts.logger?.warn?.("Inkbox background context could not be acknowledged; retaining it for the next model turn."); }
   };
   try {
+    const waiting = opts.turn.nativeSource && activeNativeSource(effectiveSessionKey);
     releaseNativeSource = opts.turn.nativeSource ? await acquireNativeSource(effectiveSessionKey, opts.turn.nativeSource, opts.dispatchAbortSignal ?? opts.abortSignal) : undefined;
     await opts.turn.companionValidateBeforeDispatch?.();
+    if (waiting && conversation) {
+      const current = await refresh();
+      if (current?.session_key !== conversation.session_key) throw new Error("Conversation scope changed while waiting.");
+      conversation = current;
+    }
+    if (conversation) releaseBackground = registerBackground(effectiveSessionKey, approvalMarker, conversation.session_key, refresh);
+    if (needsContext) {
+      const signal = opts.dispatchAbortSignal ?? opts.abortSignal;
+      signal?.throwIfAborted();
+      await opts.fenceSubmission?.();
+      signal?.throwIfAborted();
+    }
     const result = await core.inbound.dispatchReply({
       cfg: dispatchCfg as any,
       channel: "inkbox",
@@ -2883,7 +2917,7 @@ async function dispatchInboundTurn(
         },
       },
     });
-    if ((opts.turn.companionReply || opts.confirmDispatch) && (recordFailed || result?.dispatched !== true ||
+    if ((conversation || opts.turn.companionReply || opts.confirmDispatch) && (recordFailed || result?.dispatched !== true ||
         result.admission?.kind === "observeOnly" || result.dispatchResult?.beforeAgentRunBlocked)) {
       throw new Error("OpenClaw did not confirm turn execution and session recording.");
     }
@@ -2893,6 +2927,7 @@ async function dispatchInboundTurn(
       await acknowledgeBackgroundContext();
     }
   } finally {
+    releaseBackground?.();
     releaseReplyCapture?.();
     nativeOwner?.close();
     releaseNativeSource?.();
@@ -3745,7 +3780,7 @@ async function buildMailTurn(
     rawText: inboundMailBody(message) || message.subject || "",
     body: [
       `[inkbox:email from=${from}${subjectPart} | ${renderContactMarker(contact, senderIdentity)}]`,
-      renderContactMemories(account, contactMemories),
+      (event as any)._inkboxConversation ? "" : renderContactMemories(account, contactMemories),
       CROSS_CHANNEL_COMPLETION_POLICY,
       bodyText,
     ].filter(Boolean).join("\n"),
@@ -3839,7 +3874,7 @@ async function buildTextTurn(
     conversationKind: isGroup ? "group" : "direct",
     conversationLabel,
     conversationParticipants: participants.length ? participants : undefined,
-    body: [marker, renderContactMemories(account, contactMemories), groupPolicy, text]
+    body: [marker, (event as any)._inkboxConversation ? "" : renderContactMemories(account, contactMemories), groupPolicy, text]
       .filter(Boolean).join("\n"),
     messageId: message.id,
     replyToId: message.id,
@@ -3943,7 +3978,7 @@ async function buildIMessageTurn(
       ? `Inkbox iMessage group ${conversationId ?? remote}`
       : senderLabel,
     conversationParticipants: participants.length ? participants : undefined,
-    body: [marker, renderContactMemories(account, contactMemories), groupPolicy, text]
+    body: [marker, (event as any)._inkboxConversation ? "" : renderContactMemories(account, contactMemories), groupPolicy, text]
       .filter(Boolean).join("\n"),
     messageId: message.id,
     replyToId: message.id,
@@ -4032,7 +4067,7 @@ async function buildIMessageReactionTurn(
     wasMentioned: reactionType === "question",
     conversationParticipants: participants,
     conversationLabel: senderLabel,
-    body: [marker, renderContactMemories(account, contactMemories), policy]
+    body: [marker, (event as any)._inkboxConversation ? "" : renderContactMemories(account, contactMemories), policy]
       .filter(Boolean).join("\n"),
     messageId: reaction.id || targetMessageId,
     replyToId: targetMessageId || reaction.id,
@@ -4768,6 +4803,7 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
   const callMetaById = new Map<string, Partial<InkboxInboundTurn> & { callId: string }>();
   const imessageTyping = createIMessageTypingPulse(opts.runtime, opts.logger);
   type A2ARun = {
+    key: string;
     contextId: string;
     controller: AbortController;
     task: Promise<void>;
@@ -4900,6 +4936,9 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
       message_id: caller.messageId,
       caller: caller.caller,
       parts: caller.parts,
+      ...(data._inkboxBackground ? { _inkboxBackground: data._inkboxBackground } : {}),
+      ...(localDeliveryMode() && process.env.INKBOX_HOSTED_ACTIVATION_ID
+        ? { _inkboxActivation: process.env.INKBOX_HOSTED_ACTIVATION_ID } : {}),
     };
   }
 
@@ -4910,6 +4949,14 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
     text: string;
     acknowledgement?: boolean;
   }): Promise<A2AAcknowledgementOutcome> {
+    const task = await params.identity.a2aTask(params.taskId);
+    if (a2aStoppedStates.has(String(task.state))) return "stopped";
+    const entry = (await readA2ARegistry())[params.key];
+    if (entry?.data._inkboxReceipt && !authoritativeA2AAdmission(task, entry.data, entry.messageId))
+      return "stopped";
+    const journal = entry?.progress;
+    // A settings change between attempts must not change the replay payload.
+    const text = params.acknowledgement ? journal?.pendingAcknowledgementText ?? params.text : params.text;
     const settleCandidate = (
       current: A2AProgressJournal,
       recordDelivery: boolean,
@@ -4917,28 +4964,24 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
       ...current,
       acknowledgement: params.acknowledgement ? "delivered" : current.acknowledgement,
       pendingAcknowledgementText: params.acknowledgement &&
-        current.pendingAcknowledgementText === params.text
+        current.pendingAcknowledgementText === text
         ? undefined
         : current.pendingAcknowledgementText,
       pendingProgressText: !params.acknowledgement &&
-        current.pendingProgressText === params.text
+        current.pendingProgressText === text
         ? undefined
         : current.pendingProgressText,
       pendingText: undefined,
       deliveredTexts: recordDelivery
-        ? [...new Set([...current.deliveredTexts, params.text])]
+        ? [...new Set([...current.deliveredTexts, text])]
         : current.deliveredTexts,
     });
-    const task = await params.identity.a2aTask(params.taskId);
-    if (a2aStoppedStates.has(String(task.state))) return "stopped";
-    const entry = (await readA2ARegistry())[params.key];
-    const journal = entry?.progress;
-    if (journal?.deliveredTexts.includes(params.text)) {
+    if (journal?.deliveredTexts.includes(text)) {
       await updateA2AProgressJournal(params.key, (current) =>
         settleCandidate(current, false));
       return "delivered";
     }
-    if (taskAgentHistoryContains(task, params.text)) {
+    if (taskAgentHistoryContains(task, text)) {
       await updateA2AProgressJournal(params.key, (current) =>
         settleCandidate(current, true));
       return "delivered";
@@ -4947,16 +4990,21 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
       ...current,
       acknowledgement: params.acknowledgement ? "pending" : current.acknowledgement,
       pendingAcknowledgementText: params.acknowledgement
-        ? params.text
+        ? text
         : current.pendingAcknowledgementText,
       pendingProgressText: params.acknowledgement
         ? current.pendingProgressText
-        : params.text,
+        : text,
       pendingText: undefined,
     }));
+    await requireGuardedReplies();
     await params.identity.a2aReply(params.taskId, {
       intent: "progress",
-      text: params.text,
+      text,
+      // The commit of a previous POST may still be invisible to the history read.
+      messageId: createHash("sha256")
+        .update(JSON.stringify([params.taskId, params.key, "progress", text]))
+        .digest("hex"),
     });
     await updateA2AProgressJournal(params.key, (current) =>
       settleCandidate(current, true));
@@ -5278,6 +5326,77 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
     ]);
   }
 
+  async function ownsA2AReceipt(key: string, data: A2ARegistryData) {
+    if (!data._inkboxReceipt) return true;
+    const entry = (await readA2ARegistry())[key];
+    return entry && entry.state !== "finalized" && entry.data._inkboxReceipt === data._inkboxReceipt &&
+      entry.data._inkboxActivation === process.env.INKBOX_HOSTED_ACTIVATION_ID &&
+      entry.contextId === data.context_id && entry.taskId === data.task_id && entry.messageId === data.message_id;
+  }
+
+  function retryTime(error: unknown, attempt: number, maxBackoff: number) {
+    const seconds = (error as { retryAfterSeconds?: number } | null)?.retryAfterSeconds;
+    const requested = typeof seconds === "number" && Number.isFinite(seconds) ? seconds * 1000 : 0;
+    return Date.now() + Math.max(requested, Math.min(maxBackoff, 1000 * 2 ** Math.min(attempt, 9)));
+  }
+
+  async function pendingHandoff(key: string, data: A2ARegistryData) {
+    const entry = (await readA2ARegistry())[key];
+    return entry?.state === "queued" && !entry.nativeSubmitted && !entry.replyIntentFenced &&
+      entry.data._inkboxActivation === process.env.INKBOX_HOSTED_ACTIVATION_ID &&
+      entry.data._inkboxReceipt === data._inkboxReceipt &&
+      entry.contextId === data.context_id && entry.messageId === data.message_id && entry.taskId === data.task_id;
+  }
+
+  async function finishHandoffFailure(
+    key: string, data: A2ARegistryData, identity: any, signal: AbortSignal,
+  ) {
+    const finish = async (reason?: A2ARegistryData["_inkboxHandoffReview"]) => {
+      if (signal.aborted || !await pendingHandoff(key, data)) return;
+      if (reason) opts.logger?.warn?.(`Inkbox A2A handoff requires review: task_id=${data.task_id} reason=${reason}`);
+      await writeA2ARegistry(key, { ...data, _inkboxHandoffReview: reason }, "finalized");
+    };
+    if (!data._inkboxReceipt && !data._inkboxBackground) return finish("unassigned");
+    // Persist the disposition before the read. Retrying it never submits the turn.
+    let denial = data._inkboxHandoffDenial;
+    data = { ...data, _inkboxHandoffFailed: true };
+    await refreshA2ARegistryData(key, data);
+    while (!signal.aborted && await pendingHandoff(key, data)) {
+      const wait = (data._inkboxHandoffRetryAt ?? 0) - Date.now();
+      if (wait > 0) {
+        await abortableDelay(Math.min(wait, 2_000_000_000), signal);
+        continue;
+      }
+      try {
+        const task = await identity.a2aTask(data.task_id);
+        if (!authoritativeA2AAdmission(task, data, data.message_id!)) return finish();
+        await requireGuardedReplies();
+        if (!await pendingHandoff(key, data) || signal.aborted) return;
+        await identity.a2aReply(data.task_id, {
+          intent: "fail",
+          expectedCallerMessageId: data.message_id,
+          messageId: createHash("sha256").update(JSON.stringify([key, "handoff-failed"])).digest("hex"),
+          text: "The worker could not obtain the task context before dispatch.",
+        });
+        return finish();
+      } catch (error) {
+        const refusal = handoffRefusal(error);
+        // A single refusal may clear during an upgrade. Escalate only a
+        // sustained denial. Quota and transport errors never spend this budget.
+        if (refusal === "refused" || refusal === "message_limit") {
+          if (denial?.reason !== refusal) denial = { reason: refusal, since: Date.now() };
+          else if (Date.now() - denial.since >= 3_600_000) return finish(refusal);
+        } else denial = undefined;
+        const attempts = data._inkboxHandoffAttempts ?? 0;
+        const retryAt = retryTime(error, attempts, 300_000);
+        data = { ...data, _inkboxHandoffAttempts: attempts + 1,
+          _inkboxHandoffRetryAt: retryAt, _inkboxHandoffDenial: denial };
+        await refreshA2ARegistryData(key, data);
+        opts.logger?.warn?.(`Inkbox A2A handoff retry pending: reason=${refusal ?? "transient"}`);
+      }
+    }
+  }
+
   async function runA2ATurn(
     key: string,
     data: A2ARegistryData,
@@ -5317,7 +5436,57 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
       threadId: `a2a:${data.context_id}`,
       raw: data,
     };
-    await writeA2ARegistry(key, data, "running");
+    const hosted = localDeliveryMode() && Boolean(process.env.INKBOX_HOSTED_ACTIVATION_ID);
+    let preparedConversation;
+    if (hosted) {
+      // Queue time and legacy admission deadlines do not count against refresh.
+      const expired = () => data._inkboxRefreshFailedAt !== undefined &&
+        Date.now() >= data._inkboxRefreshFailedAt + 60 * 60_000;
+      for (;;) {
+        if (controller.signal.aborted || !await pendingHandoff(key, data)) return;
+        if (data._inkboxHandoffFailed || expired()) {
+          data = { ...data, _inkboxHandoffCause: data._inkboxHandoffCause ?? "expired",
+            _inkboxHandoffRetryAt: data._inkboxHandoffRetryAt ?? data._inkboxRefreshRetryAt };
+          return finishHandoffFailure(key, data, identity, controller.signal);
+        }
+        const wait = (data._inkboxRefreshRetryAt ?? 0) - Date.now();
+        if (wait > 0) {
+          const remaining = (data._inkboxRefreshFailedAt ?? Date.now()) + 3_600_000 - Date.now();
+          await abortableDelay(Math.min(wait, remaining), controller.signal);
+          continue;
+        }
+        let reading = true;
+        try {
+          const task = await identity.a2aTask(data.task_id);
+          reading = false;
+          if (controller.signal.aborted) return;
+          if (!authoritativeA2AAdmission(task, data, context.messageId)) {
+            await writeA2ARegistry(key, data, "finalized");
+            return;
+          }
+          if (expired()) continue;
+          const background = await takeBackground(data, identity, opts.account.config.includeContactMemories, context);
+          if (controller.signal.aborted) return;
+          if (expired()) continue;
+          preparedConversation = { background };
+          break;
+        } catch (error) {
+          if (controller.signal.aborted) return;
+          const revoked = (error as { kind?: unknown } | null)?.kind === "revoked";
+          if (revoked || (reading && handoffRefusal(error) === "refused")) {
+            data = { ...data, _inkboxHandoffCause: revoked ? "revoked" : "refused" };
+            return finishHandoffFailure(key, data, identity, controller.signal);
+          }
+          const attempts = data._inkboxRefreshAttempts ?? 0;
+          data = { ...data, _inkboxRefreshFailedAt: data._inkboxRefreshFailedAt ?? Date.now(),
+            _inkboxRefreshAttempts: attempts + 1, _inkboxRefreshRetryAt: retryTime(error, attempts, 60_000) };
+          await refreshA2ARegistryData(key, data);
+          if (!attempts) opts.logger?.warn?.("Inkbox A2A conversation lookup deferred.");
+        }
+      }
+    } else {
+      await writeA2ARegistry(key, data, "running");
+    }
     let acknowledgementOutcome: A2AAcknowledgementOutcome | "retry" = "retry";
     try {
       acknowledgementOutcome = await ensureA2AAcknowledgement({
@@ -5347,16 +5516,20 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
       });
     }
     context.beforeReplyIntent = async () => {
+      if (!await ownsA2AReceipt(key, data)) throw new Error("A2A receipt is no longer active.");
       await fenceA2AReplyIntent(key);
       await stopA2AWorkerActivity(progressSupervisor, data.task_id);
     };
     try {
+      if (controller.signal.aborted) return;
       await dispatchInboundTurn({
         ...opts,
         turn,
         activeCalls,
         dispatchAbortSignal: controller.signal,
         a2aContext: context,
+        preparedConversation,
+        fenceSubmission: () => fenceA2ASubmission(key),
         onSessionKeyResolved: (sessionKey) => {
           if (progressIntervalSeconds <= 0) return;
           progressSupervisor = acquireA2AProgressSupervisor({
@@ -5402,30 +5575,38 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
         reply &&
         !isInkboxSilentReply(reply)
       ) {
+        await requireGuardedReplies();
         await context.beforeReplyIntent();
         const task = await identity.a2aTask(data.task_id);
-        if (!a2aStoppedStates.has(String(task.state))) {
+        if (!a2aStoppedStates.has(String(task.state)) &&
+            authoritativeA2AAdmission(task, data, context.messageId)) {
           await identity.a2aReply(data.task_id, {
             intent: "complete",
+            expectedCallerMessageId: context.messageId,
             text: reply,
           });
         }
       }
-      await writeA2ARegistry(key, data, "finalized");
+      if (await ownsA2AReceipt(key, data)) await writeA2ARegistry(key, data, "finalized");
     } catch (error) {
-      if (!controller.signal.aborted) {
+      if (!controller.signal.aborted && await ownsA2AReceipt(key, data)) {
         opts.logger?.warn?.(`Inkbox ${a2aFailureShape("dispatch", error)}`);
         try {
           const outcome = await settleCaughtA2AFailure({
             identity,
             taskId: data.task_id,
+            messageId: context.messageId,
+            isCurrentCaller: data._inkboxReceipt
+              ? task => Boolean(authoritativeA2AAdmission(task, data, context.messageId))
+              : undefined,
             signal: controller.signal,
             replyIntentCommitted: context.replyIntentCommitted,
             replyIntentAttempted: (await readA2ARegistry())[key]?.replyIntentFenced,
             beforeFail: context.beforeReplyIntent,
             text: replyCapture.refusalReply(),
           });
-          if (outcome === "finalized") await writeA2ARegistry(key, data, "finalized");
+          if (outcome === "finalized" && await ownsA2AReceipt(key, data))
+            await writeA2ARegistry(key, data, "finalized");
         } catch (settlementError) {
           opts.logger?.warn?.(`Inkbox ${a2aFailureShape("terminal", settlementError)}`);
         }
@@ -5433,6 +5614,15 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
     } finally {
       if (progressSupervisor) {
         await releaseA2AProgressSupervisor(progressSupervisor);
+      }
+      // A correction can win between the last read and a guarded POST.
+      // Resolve only the superseded receipt, preserving ambiguous live sends.
+      if (data._inkboxReceipt && !controller.signal.aborted && await ownsA2AReceipt(key, data)) {
+        const task = await identity.a2aTask(data.task_id);
+        const caller = authoritativeA2ACaller(task);
+        if (caller?.taskId === data.task_id && caller.contextId === data.context_id &&
+            caller.messageId !== context.messageId && await ownsA2AReceipt(key, data))
+          await writeA2ARegistry(key, data, "finalized");
       }
     }
   }
@@ -5442,15 +5632,26 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
     const controller = new AbortController();
     const taskRuns = a2aRuns.get(data.task_id) ?? new Set<A2ARun>();
     let activeRun!: A2ARun;
-    const task = runA2ATurn(key, data, controller)
+    if ([...taskRuns].some((run) => run.key === key)) return;
+    // Register each waiting message in its own receipt scope. When the previous
+    // owner exits, reread authoritative task state before doing any work.
+    const predecessors = data._inkboxReceipt ? [...taskRuns].map((run) => run.task) : [];
+    const execute = async () => {
+      if (predecessors.length) await Promise.allSettled(predecessors);
+      if (!controller.signal.aborted) await runA2ATurn(key, data, controller);
+    };
+    const task = execute()
       .catch(async (error) => {
         if (controller.signal.aborted) return;
         opts.logger?.warn?.(`Inkbox ${a2aFailureShape("admission", error)}`);
+        // No unguarded terminal POST for an unverified managed admission.
+        if (data._inkboxActivation) return;
         try {
           const identity = await opts.runtime.getIdentity() as any;
           const outcome = await settleCaughtA2AFailure({
             identity,
             taskId: data.task_id,
+            messageId: data.message_id!,
             signal: controller.signal,
             replyIntentAttempted: (await readA2ARegistry())[key]?.replyIntentFenced,
             beforeFail: () => fenceA2AReplyIntent(key),
@@ -5466,7 +5667,7 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
           a2aRuns.delete(data.task_id);
         }
       });
-    activeRun = { contextId: data.context_id, controller, task };
+    activeRun = { key, contextId: data.context_id, controller, task };
     taskRuns.add(activeRun);
     a2aRuns.set(data.task_id, taskRuns);
   }
@@ -5596,12 +5797,17 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
         return;
       }
       const identity = await opts.runtime.getIdentity() as any;
+      await requireGuardedReplies();
       const task = await identity.a2aTask(data.task_id);
       if (a2aShuttingDown) return;
       const messageId = data.message_id ?? String(event.id ?? "");
       const normalized = authoritativeA2AAdmission(task, data, messageId);
       if (!normalized) return;
+      if (event._inkboxBackground) Object.assign(normalized, { _inkboxBackground: event._inkboxBackground });
       const key = `${normalized.task_id}:${normalized.message_id}`;
+      if (opts.externalAdmission && normalized._inkboxActivation && event.id) {
+        normalized._inkboxReceipt = String(event.id);
+      }
       const canceled = a2aCanceledTasks.get(taskAdmissionKey);
       if (canceled) {
         if (
@@ -5616,6 +5822,11 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
         const existing = (await readA2ARegistry())[key];
         if (existing) {
           if (existing.state === "finalized") return;
+          if (normalized._inkboxReceipt) {
+            if (canResume(existing, event)) startA2ATurn(key, existing.data);
+            return;
+          }
+          if (existing.data._inkboxBackground) normalized._inkboxBackground = existing.data._inkboxBackground;
           const refreshed = await refreshA2ARegistryData(key, normalized);
           if (!refreshed || refreshed.state === "finalized") return;
           if (refreshed.progress?.acknowledgement !== "delivered") {
@@ -5655,17 +5866,19 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
   }
 
   async function catchUpA2A(): Promise<void> {
+    // Managed work must resume inside the adapter's original receipt scope.
+    if (opts.externalAdmission && localDeliveryMode() && process.env.INKBOX_HOSTED_ACTIVATION_ID) return;
     const identity = await opts.runtime.getIdentity() as any;
     if (
       typeof identity.a2aTask !== "function" ||
       typeof identity.iterA2ATasks !== "function" ||
       typeof identity.a2aReply !== "function"
     ) {
-      opts.logger?.warn?.(
-        "Inkbox A2A task serving requires @inkbox/sdk 0.5.6 or newer.",
-      );
+      opts.logger?.warn?.(upgradeMessage);
       return;
     }
+    try { await requireGuardedReplies(); }
+    catch { opts.logger?.warn?.(upgradeMessage); return; }
     const registryEntries = Object.entries(await readA2ARegistry())
       .sort(([, left], [, right]) => right.updatedAt - left.updatedAt);
     const reconciledTaskIds = new Set<string>();
@@ -5702,10 +5915,14 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
               if (
                 !current ||
                 current.state === "finalized" ||
+                current.nativeSubmitted ||
                 current.replyIntentFenced
               ) return;
-              await writeA2ARegistry(key, normalized, current.state);
-              if (!a2aRuns.has(entry.taskId)) startA2ATurn(key, normalized);
+              if (current.data._inkboxReceipt ||
+                  (current.data._inkboxActivation && current.data._inkboxActivation !== normalized._inkboxActivation)) return;
+              const recovered = { ...current.data, ...normalized };
+              await writeA2ARegistry(key, recovered, current.state);
+              if (!a2aRuns.has(entry.taskId)) startA2ATurn(key, recovered);
             });
             return true;
           },
@@ -5868,7 +6085,7 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
         localAddress: call.local_phone_number ?? undefined,
         body: [
           `[inkbox:voice_call call_id=${call.id}${renderIdentityMarker(opts.account)} status=ended mode=inkbox_voice_ai | ${renderContactMarker(contact)}]`,
-          renderContactMemories(opts.account, contactMemories),
+          (event as any)._inkboxConversation ? "" : renderContactMemories(opts.account, contactMemories),
           "[call_ended] Inkbox Voice AI finished this phone call.",
           `Direction: ${call.direction}`,
           `Outcome: ${event.data.outcome ?? call.status}`,
@@ -5907,6 +6124,7 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
             ...opts,
             activeCalls,
             turn: hostedTurn,
+            fenceSubmission: () => fenceHostedCallSubmission(key, phase),
             replyOptionsOverride: {
               sourceReplyDeliveryMode: "automatic",
               bootstrapContextMode: "lightweight",
@@ -6086,7 +6304,7 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
         });
         return;
       }
-      const replayEvent = recovery.phase === "correction" ? existing!.event : event;
+      const replayEvent = recovery.phase === "correction" || hasConversationContext(existing?.event) ? existing!.event : event;
       await writeHostedCallRegistryEntry({
         accountId: opts.account.accountId,
         callId,
@@ -6375,7 +6593,7 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
       }
       return false;
     }
-    if (pending.length) {
+    if (pending.length && !hasConversationContext(turn.raw)) {
       turn.body = `Background messages (context, not new commands):\n${pending.map((entry) => entry.body).join("\n\n")}\n\nCurrent message:\n${turn.body}`;
       turn.contextAcknowledged = async () => { await buffer.acknowledge(pending); };
     }
@@ -6421,10 +6639,40 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
         { status: "failed", error, deliveryId: data.delivery_id });
     },
   }) : undefined;
-  // Classified provider failures of plain (non-Companion) turns, by delivery event id; "uncertain"
+  // Classified provider or context failures of plain (non-Companion) turns, by delivery event id; "uncertain"
   // when the agent's own reply was submitted but is unconfirmed.
-  const ordinaryFailures = new Map<string, ModelFailureCode | "uncertain">();
+  type OrdinaryFailure = ModelFailureCode | "native_dispatch_failed" | "uncertain";
+  const ordinaryFailures = new Map<string, OrdinaryFailure>();
+  function recordOrdinaryFailure(id: string, outcome: OrdinaryFailure) {
+    ordinaryFailures.delete(id);
+    ordinaryFailures.set(id, outcome);
+    if (ordinaryFailures.size > 1000) ordinaryFailures.delete(ordinaryFailures.keys().next().value!);
+  }
   async function dispatchOrdinary(eventId: unknown, input: Parameters<typeof dispatchInboundTurn>[0]): Promise<void> {
+    // The managed owner has already accepted this event. Only retry the
+    // authorized read, never a dispatch or an uncertain outbound reply.
+    if (hasConversationContext(input.turn.raw) && typeof eventId === "string" && eventId) {
+      const signal = input.abortSignal ?? new AbortController().signal;
+      const deadline = Date.now() + 60 * 60_000;
+      for (let attempt = 0; ; attempt++) {
+        signal.throwIfAborted();
+        try {
+          const identity = await input.runtime.getIdentity();
+          const background = await takeBackground(input.turn.raw, identity, input.account.config.includeContactMemories);
+          input.preparedConversation = { background };
+          break;
+        } catch (error) {
+          const kind = (error as { kind?: unknown } | null)?.kind;
+          const remaining = deadline - Date.now();
+          if (kind === "revoked" || kind === "invalid" || remaining <= 0) {
+            recordOrdinaryFailure(eventId, "native_dispatch_failed");
+            return;
+          }
+          await abortableDelay(Math.min(remaining, 60_000, 1000 * 2 ** Math.min(attempt, 6)), signal);
+        }
+      }
+      signal.throwIfAborted();
+    }
     const run = trackNativeRunOutcome();
     try {
       await dispatchInboundTurn({ ...input, runRefused: () => run.failureCode() !== undefined, runError: () => run.error(),
@@ -6437,12 +6685,13 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
     if (source?.replyChannel) {
       try { if (await terminalReceipt(input.runtime, source)) outcome = undefined; } catch { outcome = "uncertain"; }
     }
-    ordinaryFailures.delete(eventId);
-    if (!outcome) return;
-    ordinaryFailures.set(eventId, outcome);
-    if (ordinaryFailures.size > 1000) ordinaryFailures.delete(ordinaryFailures.keys().next().value!);
+    if (outcome) recordOrdinaryFailure(eventId, outcome);
+    else ordinaryFailures.delete(eventId);
   }
   const handlers: InboundHandlers = {
+    async prepareConversation(event) {
+      return prepareDelivery(event, (await opts.runtime.getIdentity()).id, opts.account.config.includeContactMemories);
+    },
     async onInboundEvent(event) {
       if (!inboundEvents) throw new Error("Inbound events require local delivery mode.");
       await inboundEvents.handle(event);
@@ -6676,7 +6925,7 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
         normalized.companion = { channel: "imessage", phase: "ordinary", sequence: Date.now(), scope_id: scope, conversation_id: turn.conversationId };
         message.sender_access ??= "direct";
         message._ordinaryAddressed = turn.conversationKind !== "group";
-        normalized._openclawNativeIMessage = { burstable: !message.media?.length && !message.attachments?.length && !/^\s*(?:@\S+\s+)?\//.test(message.content ?? message.text ?? "") };
+        normalized._openclawNativeIMessage = { burstable: !normalized._inkboxConversation && !message.media?.length && !message.attachments?.length && !/^\s*(?:@\S+\s+)?\//.test(message.content ?? message.text ?? "") };
         const failures = contextBuffer(JSON.stringify(["native-imessage-failures", opts.account.accountId, (await opts.runtime.getIdentity()).id, turn.conversationId]));
         const notices = await failures.snapshot();
         if (notices.length) message.content = `${message.content ?? message.text ?? ""}\nDelivery notices (context only): ${notices.map((notice) => notice.body).join("\n")}`;
@@ -7010,8 +7259,34 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
     onWhatsApp: async event => { if (!(await voiceNotes.accept(event))) await handlers.onWhatsApp?.(event); },
     onCompanion: async event => { await handlers.onCompanion?.(event); },
   };
+  function canResume(entry: A2ARegistryEntry, event: Record<string, any>) {
+    return entry.state === "queued" && !entry.nativeSubmitted && !entry.replyIntentFenced &&
+      Boolean(entry.data._inkboxReceipt && entry.data._inkboxActivation) &&
+      entry.data._inkboxActivation === process.env.INKBOX_HOSTED_ACTIVATION_ID &&
+      entry.data._inkboxReceipt === event.id && entry.contextId === event.data?.context_id &&
+      entry.taskId === event.data?.task_id && entry.messageId === event.data?.message_id;
+  }
+
+  async function resumeA2A(event: Record<string, any>): Promise<boolean> {
+    if (!opts.externalAdmission || !localDeliveryMode() || !process.env.INKBOX_HOSTED_ACTIVATION_ID ||
+        !event.id || !["a2a.task.created", "a2a.task.message"].includes(event.event_type)) return false;
+    await requireGuardedReplies();
+    const { task_id, message_id } = event.data ?? {};
+    const key = `${task_id}:${message_id}`;
+    return serializeA2AAdmission(`task:${task_id}`, async () => {
+      const entry = (await readA2ARegistry())[key];
+      if (!entry || a2aShuttingDown || entry.data._inkboxReceipt !== event.id ||
+          entry.data._inkboxActivation !== process.env.INKBOX_HOSTED_ACTIVATION_ID ||
+          entry.contextId !== event.data.context_id) return false;
+      if (entry.state === "finalized") return true;
+      if (!canResume(entry, event)) return false;
+      startA2ATurn(key, entry.data);
+      return true;
+    });
+  }
   return {
     handlers: voiceHandlers,
+    resumeA2A,
     wsHandler,
     activeCalls,
     eventState: (id) => companion.eventState(id),
@@ -7028,8 +7303,13 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
         const data = event.data ?? {}, key = `${data.task_id}:${data.message_id ?? event.id}`;
         const entry = (await readA2ARegistry())[key];
         if (!entry) return "absent";
+        if (entry.data._inkboxReceipt && (entry.data._inkboxReceipt !== event.id ||
+            entry.data._inkboxActivation !== process.env.INKBOX_HOSTED_ACTIVATION_ID)) return "uncertain";
+        if (entry.data._inkboxHandoffReview) return { state: "failed", code: "native_dispatch_failed" };
         if (entry.state === "finalized") return "completed";
-        return a2aRuns.has(data.task_id) || a2aAcknowledgementRetries.has(data.task_id) ? "pending" : "uncertain";
+        return [...(a2aRuns.get(data.task_id) ?? [])].some((run) => run.key === key) ||
+          a2aAcknowledgementRetries.has(key) || (a2aShuttingDown && canResume(entry, event))
+          ? "pending" : "uncertain";
       }
       if (event.event_type === "call.ended" && event.data?.call?.mode === "hosted_agent") {
         const key = hostedCallRegistryKey(opts.account.accountId, event.data.call.id);
