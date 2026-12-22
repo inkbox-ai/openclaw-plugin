@@ -6,7 +6,7 @@ runs:
     - uses: actions/checkout@v7
       with:
         repository: inkbox-ai/inkbox
-        ref: e9854d69b00538a029c2a18460c0a3ef4077c8fe
+        ref: 44fb8762057dd24b20df4d9571d6c1fe55c0c5a0
         path: sdk-candidate
         sparse-checkout: sdk/typescript
         persist-credentials: false
@@ -19,7 +19,4 @@ runs:
         npm --prefix "$sdk" run build
         mv node_modules/@inkbox/sdk node_modules/@inkbox/sdk-floor
         mv "$sdk" node_modules/@inkbox/sdk
-        node --input-type=module -e '
-          import { supportsGuardedA2AReplies, refreshConversation } from "@inkbox/sdk/conversation";
-          if (supportsGuardedA2AReplies !== true) throw Error("Missing guarded A2A replies");
-        '
+        node tests/ci/verify_guarded_replies.mjs

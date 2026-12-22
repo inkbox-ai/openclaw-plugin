@@ -46,6 +46,8 @@ npm install -g openclaw@latest
 
 ## Quick Start
 
+If this agent receives A2A tasks, it needs `@inkbox/sdk` 0.7.63 or later with guarded replies. Versions through 0.7.62 cannot safely acknowledge or reply to incoming tasks. Keep your existing plugin installed until the compatible SDK is available.
+
 Run these from the plugin checkout after the OpenClaw prerequisite above is installed:
 
 ```bash
@@ -56,6 +58,8 @@ npm run build
 openclaw --version
 openclaw plugins install -l --force --accept-capabilities ./
 ```
+
+Before enabling incoming A2A tasks, run `node tests/ci/verify_guarded_replies.mjs` in the built checkout to check the SDK that the plugin actually loads.
 
 Configure Inkbox:
 
@@ -489,7 +493,7 @@ Required by default:
   `inkbox_a2a_fail` commit the task outcome explicitly. Serving tasks requires
   an SDK with caller guards and stable progress message IDs. Older versions
   cannot serve inbound tasks, including acknowledgements and progress updates.
-- The dependency floor is `@inkbox/sdk` 0.7.54. Source builds use the published version in `pnpm-lock.yaml`.
+- The Quick Start uses npm to resolve the SDK. Frozen pnpm installs use the version in `pnpm-lock.yaml`.
 - Email reads: `inkbox_list_unread_emails`, `inkbox_list_emails`, `inkbox_get_email`, `inkbox_get_email_thread`
 - SMS reads: `inkbox_list_text_conversations`, `inkbox_get_text_conversation` (conversation-ID aware, groups included by default)
 - iMessage reads: `inkbox_list_imessage_conversations`, `inkbox_get_imessage_conversation`
@@ -616,7 +620,7 @@ On compatible hosted installations, OpenClaw can use recent conversation history
 
 An isolated turn can use only the tools available for that delivery. For an incoming agent task, it can read that task and send a worker reply. It cannot start a new task.
 
-Conversation deliveries require an Inkbox SDK with the `@inkbox/sdk/conversation` entry point. Existing deliveries without conversation context continue to work with the current dependency.
+Conversation deliveries require an Inkbox SDK with the `@inkbox/sdk/conversation` entry point. On managed hosts, deploy the conversation-context API before upgrading this plugin. Incoming A2A turns refresh their authorization through that endpoint even when the original event has no conversation history.
 
 ## Development Commands
 
