@@ -1,3 +1,4 @@
+import * as conversation from "../../src/inbound/conversation.js";
 import { MODEL_REFUSAL_REPLIES } from "@inkbox/sdk";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("../../src/a2a-guard.js", async (original) => ({
@@ -1596,6 +1597,49 @@ describe("createInkboxSessionBridge", () => {
     await flushMicrotasks(20);
     expect(channelRuntime.inbound.dispatchReply).toHaveBeenCalledTimes(1);
   });
+
+  it.each(["revoked", "scope change", "after tool", "rethrow"])(
+    "blocks fallback replies after a failed provider refresh (%s)",
+    async (failure) => {
+      const projection = { session_key: "scope", context: "temporary" };
+      const take = vi.spyOn(conversation, "takeBackground").mockResolvedValueOnce(projection);
+      if (failure === "after tool") take.mockResolvedValueOnce(projection);
+      if (failure === "scope change") take.mockResolvedValueOnce({ ...projection, session_key: "other" });
+      else take.mockRejectedValueOnce({ statusCode: 410 });
+      try {
+        const { runtime, sendText } = createRuntime();
+        const channelRuntime = createChannelRuntime();
+        const fallback = { text: "Host-generated message", isError: false };
+        channelRuntime.inbound.dispatchReply.mockImplementation(async (params) => {
+          const pending = (globalThis as any)[Symbol.for("inkbox.conversation.v1")];
+          const marker = [...pending.keys()].find((key) => pending.get(key).key === params.routeSessionKey);
+          const run = { sessionKey: params.routeSessionKey, runId: "refresh" };
+          const prompt = conversation.conversationPrompt({ prompt: marker }, run)!;
+          const render = (globalThis as any)[Symbol.for("inkbox.conversation.requests.v1")].get(prompt.appendSystemContext);
+          if (failure === "after tool") expect(await render()).toBe("temporary");
+          await expect(render()).rejects.toBeDefined();
+          expect(params.dispatcherOptions.transformReplyPayload(fallback)).toBeNull();
+          await params.delivery.deliver(fallback, { kind: "final" });
+          if (failure === "rethrow") throw new Error("Provider unavailable");
+          return { dispatched: true };
+        });
+        const bridge = createInkboxSessionBridge({
+          cfg: {}, externalAdmission: true,
+          account: { accountId: "default", config: { identity: "smoke-agent" } } as any,
+          runtime: runtime as any, channelRuntime,
+        });
+        const event = { ...textWebhookEvent({ text: "hello", conversationId: "thread" }),
+          id: "event", _inkboxConversation: true, _inkboxBackground: "ref" };
+        await bridge.handlers.onText?.(event);
+        expect(take).toHaveBeenCalledTimes(failure === "after tool" ? 3 : 2);
+        expect(sendText).not.toHaveBeenCalled();
+        expect(await bridge.deliveryState(event)).toEqual(failure === "after tool"
+          ? "uncertain" : { state: "failed", code: "native_dispatch_failed" });
+      } finally {
+        take.mockRestore();
+      }
+    },
+  );
 
   it("retries an ordinary context read and reports revocation before dispatch", async (t) => {
     const sdk = "@inkbox/sdk/conversation";

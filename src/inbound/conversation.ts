@@ -4,7 +4,7 @@ import { localDeliveryMode } from "./inbound-events.js";
 
 type Input = { prompt?: string; systemPrompt?: string };
 type Run = { sessionKey?: string; runId?: string };
-type Pending = { placeholder: string; key: string; runId?: string };
+type Pending = { placeholder: string; key: string; runId?: string; failed?: boolean };
 
 // Registration and inbound dispatch can load separate instances of the plugin.
 const symbol = Symbol.for("inkbox.conversation.v1");
@@ -25,16 +25,29 @@ export function registerBackground(
   const placeholder = `[Inkbox context ${randomUUID()}]`;
   const entry: Pending = { placeholder, key };
   pending.set(marker, entry);
+  // OpenClaw can turn a rejected provider hook into an ordinary reply. Keep
+  // the denial on this turn even when the host catches or retries the error.
+  let rendered = false;
   renderers.set(placeholder, async () => {
-    if (!entry.runId || pending.get(marker) !== entry) throw new Error("Conversation unavailable.");
-    const current = await refresh();
-    if (pending.get(marker) !== entry || current?.session_key !== sessionKey)
-      throw new Error("Conversation unavailable.");
-    return current.context;
+    try {
+      if (!entry.runId || entry.failed || pending.get(marker) !== entry) throw new Error("Conversation unavailable.");
+      const current = await refresh();
+      if (entry.failed || pending.get(marker) !== entry || current?.session_key !== sessionKey)
+        throw new Error("Conversation unavailable.");
+      rendered = true;
+      return current.context;
+    } catch (error) {
+      entry.failed = true;
+      throw error;
+    }
   });
-  return () => {
-    if (pending.get(marker) === entry) pending.delete(marker);
-    renderers.delete(placeholder);
+  return {
+    get failed() { return entry.failed === true; },
+    get rendered() { return rendered; },
+    release() {
+      if (pending.get(marker) === entry) pending.delete(marker);
+      renderers.delete(placeholder);
+    },
   };
 }
 
@@ -59,7 +72,7 @@ export function conversationGate(event: Input, run: Run) {
     return { outcome: "block" as const, reason: "Conversation context unavailable." };
   if (
     entry &&
-    (!run.runId || entry.runId !== run.runId || !event.systemPrompt?.includes(entry.placeholder))
+    (entry.failed || !run.runId || entry.runId !== run.runId || !event.systemPrompt?.includes(entry.placeholder))
   )
     return { outcome: "block" as const, reason: "Conversation context unavailable." };
 }
