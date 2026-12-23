@@ -186,7 +186,7 @@ conversationTest(
       const identity = { id: "agent", refreshHostedConversation: vi.fn(async () => event) };
       const background = (await takeBackground(input, identity))!;
       assert.deepEqual(identity.refreshHostedConversation.mock.calls[0], [{ activationId: "active", eventId: "event" }]);
-      const release = registerBackground("session", "marker", background.session_key, () => takeBackground(input, identity));
+      const binding = registerBackground("session", "marker", background.session_key, () => takeBackground(input, identity));
       const run = { sessionKey: "session", runId: "run" };
       const request = { prompt: "hello marker" };
       assert.equal(conversationGate(request, run)?.outcome, "block");
@@ -201,12 +201,13 @@ conversationTest(
       assert.doesNotMatch(await render(), /first request only/);
       identity.refreshHostedConversation.mockRejectedValueOnce({ statusCode: 410 });
       await assert.rejects(render());
-      assert.equal(
-        conversationGate({ ...request, systemPrompt: result.appendSystemContext }, run),
-        undefined,
-      );
+      assert.equal(binding.failed, true);
+      assert.equal(binding.rendered, true);
+      await assert.rejects(render());
+      assert.equal(identity.refreshHostedConversation.mock.calls.length, 4);
+      assert.equal(conversationGate({ ...request, systemPrompt: result.appendSystemContext }, run)?.outcome, "block");
       assert.equal(conversationPrompt(request, { ...run, runId: "other" }), undefined);
-      release();
+      binding.release();
       await assert.rejects(render());
       assert.equal(conversationPrompt(request, run), undefined);
       await assert.rejects(dispatchInbound(fixture(), handlers));
@@ -281,14 +282,14 @@ conversationTest("a discovered task must recover the current caller's message be
 test("a scoped run needs its own live binding even with no history", () => {
   const run = { sessionKey: "agent:main:inkbox:direct:conversation:scope", runId: "live" };
   const request = { prompt: "marker" };
-  const release = registerBackground(run.sessionKey, "marker", "scope", async () => undefined);
+  const binding = registerBackground(run.sessionKey, "marker", "scope", async () => undefined);
   try {
     assert.equal(conversationGate(request, run)?.outcome, "block");
     const systemPrompt = conversationPrompt(request, run)!.appendSystemContext;
     assert.equal(conversationGate({ ...request, systemPrompt }, run), undefined);
     assert.equal(conversationGate({ prompt: "other" }, run)?.outcome, "block");
   } finally {
-    release();
+    binding.release();
   }
   assert.equal(conversationGate(request, run)?.outcome, "block");
 });

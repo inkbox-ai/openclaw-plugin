@@ -2531,6 +2531,12 @@ function createVoiceTranscriptBuffer(params: {
   };
 }
 
+class ConversationRefreshFailure extends Error {
+  constructor(readonly previouslyRendered: boolean) {
+    super("Conversation refresh failed.");
+  }
+}
+
 async function dispatchInboundTurn(
   opts: InkboxSessionBridgeOptions & {
     turn: InkboxInboundTurn;
@@ -2758,6 +2764,7 @@ async function dispatchInboundTurn(
         }
       : undefined);
   let refusalReplied = false;
+  let background: ReturnType<typeof registerBackground> | undefined;
   const delivery = opts.deliveryOverride ?? {
     deliver: async (payload: unknown, info?: { kind?: string }) => {
       let text = payloadText(payload);
@@ -2850,6 +2857,7 @@ async function dispatchInboundTurn(
     channel: opts.turn.mode === "email" ? "mail" : opts.turn.mode, sessionKey: effectiveSessionKey,
     to: smsReplyTarget, threadId: opts.turn.threadId, marker: approvalMarker, resetRequested: opts.turn.contextResetExpected,
     deliver: async (text, approvalId) => {
+      if (background?.failed) throw new ConversationRefreshFailure(background.rendered);
       if (opts.turn.companionBeforeApprovalSend && (typeof approvalId !== "string" || !approvalId)) throw new Error("Native approval request identity is unavailable.");
       if (opts.turn.companionReply && opts.account.config.groupReplyMode === "mention") text += "\nInclude @agent before /approve when answering in mention mode.";
       await opts.turn.companionValidateBeforeDispatch?.();
@@ -2865,7 +2873,6 @@ async function dispatchInboundTurn(
   };
   const releaseApprovalTurn = trackNativeApprovalTurn(core, approvalBinding);
   const releaseReplyCapture = opts.replyCapture?.trackNativeRun();
-  let releaseBackground: (() => void) | undefined;
   let releaseNativeSource: (() => void) | undefined;
   const acknowledgeBackgroundContext = async () => {
     try { await opts.turn.contextAcknowledged?.(); }
@@ -2880,7 +2887,7 @@ async function dispatchInboundTurn(
       if (current?.session_key !== conversation.session_key) throw new Error("Conversation scope changed while waiting.");
       conversation = current;
     }
-    if (conversation) releaseBackground = registerBackground(effectiveSessionKey, approvalMarker, conversation.session_key, refresh);
+    if (conversation) background = registerBackground(effectiveSessionKey, approvalMarker, conversation.session_key, refresh);
     if (needsContext) {
       const signal = opts.dispatchAbortSignal ?? opts.abortSignal;
       signal?.throwIfAborted();
@@ -2902,9 +2909,16 @@ async function dispatchInboundTurn(
         ...replyOptions,
         ...(opts.replyCapture ? { onAgentRunStart: opts.replyCapture.onAgentRunStart } : {}),
       },
-      delivery,
+      delivery: background ? {
+        ...delivery,
+        deliver: async (payload: unknown, info?: { kind?: string }) => {
+          if (background?.failed) return { visibleReplySent: false };
+          return delivery.deliver(payload, info);
+        },
+      } : delivery,
       replyPipeline: {},
       dispatcherOptions: { transformReplyPayload: (payload: { text?: string; isError?: boolean }) => {
+        if (background?.failed) return null;
         if (opts.replyCapture) return opts.replyCapture.transformReplyPayload(payload);
         return silentSendCapture ? silentSendCapture.transform(payload) : transformInkboxReplyPayload(payload);
       } },
@@ -2917,6 +2931,7 @@ async function dispatchInboundTurn(
         },
       },
     });
+    if (background?.failed) throw new ConversationRefreshFailure(background.rendered);
     if ((conversation || opts.turn.companionReply || opts.confirmDispatch) && (recordFailed || result?.dispatched !== true ||
         result.admission?.kind === "observeOnly" || result.dispatchResult?.beforeAgentRunBlocked)) {
       throw new Error("OpenClaw did not confirm turn execution and session recording.");
@@ -2926,8 +2941,12 @@ async function dispatchInboundTurn(
         !opts.turn.contextResetExpected && approvalBinding.modelStarted) {
       await acknowledgeBackgroundContext();
     }
+  } catch (error) {
+    if (background?.failed && !(error instanceof ConversationRefreshFailure))
+      throw new ConversationRefreshFailure(background.rendered);
+    throw error;
   } finally {
-    releaseBackground?.();
+    background?.release();
     releaseReplyCapture?.();
     nativeOwner?.close();
     releaseNativeSource?.();
@@ -6674,11 +6693,16 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
       signal.throwIfAborted();
     }
     const run = trackNativeRunOutcome();
+    let refreshFailure: OrdinaryFailure | undefined;
     try {
       await dispatchInboundTurn({ ...input, runRefused: () => run.failureCode() !== undefined, runError: () => run.error(),
         replyOptionsOverride: { ...input.replyOptionsOverride, onAgentRunStart: run.onAgentRunStart } });
+    } catch (error) {
+      if (!(error instanceof ConversationRefreshFailure) || typeof eventId !== "string" || !eventId) throw error;
+      // A previous request in a tool loop may already have caused a side effect.
+      refreshFailure = error.previouslyRendered ? "uncertain" : "native_dispatch_failed";
     } finally { run.release(); }
-    let outcome: ModelFailureCode | "uncertain" | undefined = run.failureCode();
+    let outcome: OrdinaryFailure | undefined = refreshFailure ?? run.failureCode();
     if (!outcome || typeof eventId !== "string" || !eventId) return;
     // A turn whose reply was already accepted was answered; the refusal came after.
     const source = input.turn.nativeSource;
