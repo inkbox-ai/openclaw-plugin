@@ -9,6 +9,7 @@ import { checkOutboundRecipients } from "./allowlist.js";
 import { terminalReply } from "./terminal-reply.js";
 import { routedToolExecutionContext } from "./tool-run-session.js";
 import { statePaths } from "./state.js";
+import { prepareSchedule, requesterGuidance, scheduleResult, type ScheduleHints } from "./schedule-requester.js";
 
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const aliases: Record<string, string> = {
@@ -26,7 +27,7 @@ const timing = Type.Object({
 });
 // Listed as ordinary tools for a hosted agent, so it can manage its schedules without a catalog lookup.
 const scheduleTools: Record<string, { label: string; description: string; parameters: unknown }> = {
-  inkbox_schedule_create: { label: "Create schedule", description: "Schedule a prompt for this agent to run once, on an interval, or on a cron expression.", parameters: Type.Object({
+  inkbox_schedule_create: { label: "Create schedule", description: "Schedule a prompt for this agent to run once, on an interval, or on a cron expression." + requesterGuidance, parameters: Type.Object({
     name: Type.String({ minLength: 1, maxLength: 200, description: "Short name shown in the schedule list." }),
     prompt: Type.String({ minLength: 1, maxLength: 4096, description: "Instructions the agent runs each time." }),
     timing, enabled: Type.Optional(Type.Boolean({ description: "Set false to create the schedule paused." })) }) },
@@ -41,7 +42,8 @@ const scheduleTools: Record<string, { label: string; description: string; parame
 };
 type Context = { sessionKey?: string; sessionId?: string; runId?: string; toolCallId?: string };
 type Catalog = { remote?: RemoteMcp; tools: RemoteTool[]; legacy?: boolean; identity: string };
-type Turn = { key: string; scope: string; runId?: string; retired: boolean; source?: NativeSource; catalog?: Promise<Catalog>; approvals: Map<string, string> };
+type Approval = { fingerprint: string; schedule?: Awaited<ReturnType<typeof prepareSchedule>> };
+type Turn = { key: string; scope: string; runId?: string; retired: boolean; source?: NativeSource; catalog?: Promise<Catalog>; approvals: Map<string, Approval>; hints?: ScheduleHints };
 const excludedTools = () => new Set((process.env.INKBOX_REMOTE_TOOLS_EXCLUDE ?? "").split(",").map(name => name.trim()).filter(Boolean));
 const turnsKey = Symbol.for("inkbox.remote-tool-turns.v1");
 const sharedTurns = globalThis as typeof globalThis & { [turnsKey]?: Map<string, Turn> };
@@ -137,25 +139,45 @@ export class RemoteTools {
     if (event.toolName === "inkbox_remote_tools") return;
     try {
       const turn = this.turn(context); await this.validate(turn, context);
-      if (remoteCall) {
-        const catalog = await this.catalog(turn, context);
-        if (catalog.legacy && !managed) return;
-        const name = event.toolName === "inkbox_reply_current" ? turn.source?.replyChannel === "email" ? "inkbox_email_reply" : turn.source?.replyChannel === "sms" ? "inkbox_text_send" : undefined : aliases[event.toolName] ?? (scheduleTools[event.toolName] ? event.toolName : event.params.name);
-        if (!catalog.legacy && !catalog.tools.some(tool => tool.name === name)) throw new Error("The tool is unavailable in this catalog generation.");
-      }
+      const catalog = remoteCall ? await this.catalog(turn, context) : undefined;
+      if (catalog?.legacy && !managed) return;
       const id = event.toolCallId ?? context.toolCallId;
       if (!id) throw new Error("Native tool-call identity is unavailable.");
-      const fingerprint = hash([event.toolName, event.params]);
+      turn.approvals.delete(id);
+      const approval: Approval = { fingerprint: hash([event.toolName, event.params]) };
+      let params = event.params;
+      if (catalog) {
+        const name = event.toolName === "inkbox_reply_current" ? turn.source?.replyChannel === "email" ? "inkbox_email_reply" : turn.source?.replyChannel === "sms" ? "inkbox_text_send" : undefined : aliases[event.toolName] ?? (scheduleTools[event.toolName] ? event.toolName : event.params.name);
+        if (!catalog.legacy && !catalog.tools.some(tool => tool.name === name)) throw new Error("The tool is unavailable in this catalog generation.");
+        const source = turn.source;
+        const wrapped = event.toolName === "inkbox_remote_call";
+        const args = wrapped ? event.params.arguments : event.params;
+        if (process.env.INKBOX_HOSTED_MODE === "1" && name === "inkbox_schedule_create" &&
+            source?.replyChannel === "email" && typeof args?.prompt === "string" && !catalog.legacy) {
+          if (!source.runId || source.runId !== context.runId || source.nativeSessionId !== context.sessionId)
+            throw new Error("The schedule requires an active incoming run.");
+          if (this.config().allowedRecipients?.length)
+            throw new Error("This remote tool cannot enforce the configured recipient allowlist.");
+          approval.schedule = await prepareSchedule(
+            this.runtime, catalog.identity, catalog.tools, turn.hints ??= new Map(), id, args.prompt,
+            source.companion || source.emailGroup ? undefined : source.replySourceId,
+          );
+          await this.validate(turn, context);
+          if (approval.fingerprint !== hash([event.toolName, event.params])) throw new Error("Tool arguments changed during preparation.");
+          const prepared = { ...args, prompt: approval.schedule.prompt };
+          params = wrapped ? { ...params, arguments: prepared } : prepared;
+        }
+      }
       // Hosted runs without a managed chat policy are started by inbound events, where no one can answer a prompt.
-      if ((turn.source || process.env.INKBOX_HOSTED_MODE === "1") && !managed || managed?.mode === "yolo") { turn.approvals.set(id, fingerprint); return; }
+      if ((turn.source || process.env.INKBOX_HOSTED_MODE === "1") && !managed || managed?.mode === "yolo") { turn.approvals.set(id, approval); return; }
       if (managed?.ask) {
-        if (!await managed.ask({ name: event.toolName, arguments: structuredClone(event.params), callId: id })) throw new Error("Tool execution was denied.");
+        if (!await managed.ask({ name: event.toolName, arguments: structuredClone(params), callId: id })) throw new Error("Tool execution was denied.");
         await this.validate(turn, context);
-        if (fingerprint !== hash([event.toolName, event.params])) throw new Error("Tool arguments changed during approval.");
-        turn.approvals.set(id, fingerprint); return;
+        if (approval.fingerprint !== hash([event.toolName, event.params])) throw new Error("Tool arguments changed during approval.");
+        turn.approvals.set(id, approval); return;
       }
       return { requireApproval: { title: "Approve tool execution", description: `Run ${event.toolName}?`, severity: "warning", pluginId: "inkbox", timeoutBehavior: "deny", allowedDecisions: ["allow-once", "deny"], onResolution: (decision: string) => {
-        if (decision === "allow-once" && !turn.retired) turn.approvals.set(id, fingerprint);
+        if (decision === "allow-once" && !turn.retired) turn.approvals.set(id, approval);
       } } };
     } catch (error) { return { block: true, blockReason: error instanceof Error ? error.message : "Tool authority is unavailable." }; }
   }
@@ -163,9 +185,13 @@ export class RemoteTools {
     const turn = this.turn(context); const catalog = await this.catalog(turn, context, signal);
     if (!catalog.remote) throw new Error("Remote tools are unavailable until this identity is claimed.");
     if (excludedTools().has(name)) throw new Error(`Inkbox tool ${name} is not available.`);
+    const approval = turn.approvals.get(id);
+    if (!approval || approval.fingerprint !== hash([local, original])) throw new Error("This native tool call has not been approved.");
+    // The host executes the original arguments. Only apply the exact prompt selected before approval.
+    if (approval.schedule) args = { ...args, prompt: approval.schedule.prompt };
     const check = async () => {
       await this.validate(turn, context);
-      if (turn.approvals.get(id) !== hash([local, original])) throw new Error("This native tool call has not been approved.");
+      if (turn.approvals.get(id) !== approval || approval.fingerprint !== hash([local, original])) throw new Error("This native tool call has not been approved.");
       const allowed = this.config().allowedRecipients;
       if (allowed?.length) {
         // A conversation send reaches the conversation's members, not `recipient`, so it has no checkable recipient.
@@ -175,7 +201,8 @@ export class RemoteTools {
         } else if (!Object.values(aliases).includes(name)) throw new Error("This remote tool cannot enforce the configured recipient allowlist.");
       }
     };
-    return catalog.remote.call(name, args, { callIdentity: options?.operation ?? `${context.sessionId}:${id}`, ...(options ? { journalPath: options.journal, beforeSubmit: async () => { await check(); await options.submit(); } } : {}), signal, beforeExecute: check });
+    const result = await catalog.remote.call(name, args, { callIdentity: options?.operation ?? `${context.sessionId}:${id}`, ...(options ? { journalPath: options.journal, beforeSubmit: async () => { await check(); await options.submit(); } } : {}), signal, beforeExecute: check });
+    return approval.schedule ? scheduleResult(result, approval.schedule.missing) : result;
   }
   wrap(api: any): any {
     return { ...api, registerTool: (definition: any, options?: any) => {
@@ -198,7 +225,7 @@ export class RemoteTools {
         const tools = args.name ? catalog.tools.filter(tool => tool.name === args.name) : catalog.tools.slice(args.offset ?? 0, (args.offset ?? 0) + 20);
         return { content: [{ type: "text", text: JSON.stringify({ digest: catalog.remote.catalogDigest, tools, next_offset: !args.name && (args.offset ?? 0) + 20 < catalog.tools.length ? (args.offset ?? 0) + 20 : null }) }] };
       } },
-      { name: "inkbox_remote_call", label: "Call Inkbox tool", description: "Execute a tool from inkbox_remote_tools with its exact JSON arguments. General sends are progress, not the automatic final reply. Native approvals and current identity permissions still apply.", parameters: Type.Object({ name: Type.String(), arguments: Type.Record(Type.String(), Type.Unknown()) }), execute: (id: string, args: { name: string; arguments: Record<string, unknown> }, signal?: AbortSignal) => this.call("inkbox_remote_call", args.name, args.arguments, args, id, routedToolExecutionContext(factoryContext, id), signal) },
+      { name: "inkbox_remote_call", label: "Call Inkbox tool", description: "Execute a tool from inkbox_remote_tools with its exact JSON arguments. General sends are progress, not the automatic final reply. Native approvals and current identity permissions still apply." + (process.env.INKBOX_HOSTED_MODE === "1" ? requesterGuidance : ""), parameters: Type.Object({ name: Type.String(), arguments: Type.Record(Type.String(), Type.Unknown()) }), execute: (id: string, args: { name: string; arguments: Record<string, unknown> }, signal?: AbortSignal) => this.call("inkbox_remote_call", args.name, args.arguments, args, id, routedToolExecutionContext(factoryContext, id), signal) },
       { name: "inkbox_reply_current", label: "Reply to current message", description: "Send the final reply to the admitted incoming email or direct SMS. Destination is fixed by the source. A confirmed receipt suppresses the automatic final reply; general sends do not.", parameters: Type.Object({ text: Type.String({ minLength: 1, maxLength: 12000 }) }), execute: async (id: string, args: { text: string }, signal?: AbortSignal) => {
         const context = routedToolExecutionContext(factoryContext, id);
         const turn = this.turn(context); const catalog = await this.catalog(turn, context, signal);

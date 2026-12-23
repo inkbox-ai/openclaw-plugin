@@ -6,7 +6,7 @@ export type WhatsAppSendIntent = { idempotencyKey: string; text?: string; mediaI
 
 /** Trusted, short-lived source ownership captured by native tool factories. */
 export type NativeSource = {
-  replyChannel?: "email" | "sms"; replySourceId?: string; replyRoute?: string;
+  emailGroup?: boolean; replyChannel?: "email" | "sms"; replySourceId?: string; replyRoute?: string;
   whatsapp?: boolean; whatsappGroup?: boolean; sourceMessageId?: string;
   identityId: string; conversationId: string; replyToMessageId?: string; slackRoute?: SlackRoute;
   author: string; companion?: boolean; closed: boolean; runId?: string; nativeSessionId?: string; marker?: string;

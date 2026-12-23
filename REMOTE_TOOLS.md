@@ -43,3 +43,17 @@ are retired. Do not delete them to retry an uncertain send.
 
 Native contracts are tested against OpenClaw 2026.5.27. Source development uses the
 published SDK version in `pnpm-lock.yaml`. The plugin requires SDK 0.7.63 or later.
+
+## Schedules from direct email
+
+When a hosted Persistent agent creates a schedule from direct email, the plugin
+adds the original Inkbox message ID and resolved reply address to the saved
+prompt. Anyone with permission to view the schedule can read those values.
+For “email me”, describe the target as “the original requester”. Keep explicit
+third-party recipients unchanged. A task without delivery instructions stays silent.
+
+The address is a hint. A scheduled reply still requires current access to the
+original message and a matching destination. If the source is ambiguous,
+unavailable or too large to fit, the plugin preserves the task and warns the
+agent to clarify the recipient. Replacing a schedule's prompt replaces its
+context too.
