@@ -84,6 +84,56 @@ describe("scheduled email context", () => {
     expect(getMessage).not.toHaveBeenCalled();
   });
 
+  it("preserves the task on transient identity failure and caches the decision per call", async () => {
+    const { runtime, prepare, getMessage } = fixture();
+    const read = vi.spyOn(runtime, "getIdentity").mockRejectedValueOnce(new Error("offline"));
+    const omitted = { prompt: "Check status", missing: true };
+    expect(await prepare("Check status")).toEqual(omitted);
+    expect(await prepare("Check status")).toEqual(omitted);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(getMessage).not.toHaveBeenCalled();
+    expect((await prepare("Check status", "another")).missing).toBe(false);
+  });
+
+  it.each([401, 403, 404, 410])("refuses a denied or removed identity (%d)", async (statusCode) => {
+    const { runtime, prepare, getMessage } = fixture();
+    vi.spyOn(runtime, "getIdentity").mockRejectedValueOnce({ statusCode });
+    await expect(prepare()).rejects.toThrow("no longer authorized");
+    expect(getMessage).not.toHaveBeenCalled();
+  });
+
+  it("stops before reading mail when identity resolution exceeds the deadline", async () => {
+    vi.useFakeTimers();
+    const { runtime, prepare, getMessage } = fixture();
+    const identity = await runtime.getIdentity();
+    vi.spyOn(runtime, "getIdentity").mockImplementationOnce(
+      () => new Promise((resolve) => setTimeout(() => resolve(identity), 1600)),
+    );
+    const pending = prepare("Check status");
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(await pending).toEqual({ prompt: "Check status", missing: true });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(getMessage).not.toHaveBeenCalled();
+  });
+
+  it("shares the lookup budget between identity and mail reads", async () => {
+    vi.useFakeTimers();
+    const { runtime, prepare, getMessage } = fixture();
+    const identity = await runtime.getIdentity();
+    vi.spyOn(runtime, "getIdentity").mockImplementationOnce(
+      () => new Promise((resolve) => setTimeout(() => resolve(identity), 1000)),
+    );
+    getMessage.mockImplementationOnce(
+      () => new Promise((resolve) => setTimeout(() => resolve(original), 600)),
+    );
+    const pending = prepare("Check status");
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(getMessage).toHaveBeenCalledTimes(1);
+    expect(await pending).toEqual({ prompt: "Check status", missing: true });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(await prepare("Check status")).toEqual(await pending);
+  });
+
   it("bounds a slow lookup, preserves the original decision on retry and warns without losing the receipt", async () => {
     vi.useFakeTimers();
     const { getMessage, prepare } = fixture();

@@ -1,3 +1,4 @@
+import type { AgentIdentity } from "@inkbox/sdk";
 import type { RemoteTool, RemoteToolResult } from "@inkbox/sdk/remote-mcp";
 import type { InkboxRuntime } from "./client.js";
 
@@ -12,19 +13,34 @@ async function lookup(
   identityId: string,
   messageId: string,
 ): Promise<string | undefined> {
-  const identity = await runtime.getIdentity();
-  if (identity.id !== identityId) throw new Error("The schedule identity changed.");
+  // Both reads share one deadline. A late identity must never start a mail read.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => resolve(undefined), 1500);
+  });
+  try {
+    let identity: AgentIdentity | undefined;
+    try {
+      identity = await Promise.race([runtime.getIdentity(), timeout]);
+    } catch (error) {
+      const status = (error as { statusCode?: number } | null)?.statusCode;
+      if (status === 401 || status === 403 || status === 404 || status === 410)
+        throw new Error("The schedule identity is no longer authorized.");
+      return;
+    }
+    if (!identity) return;
+    if (identity.id !== identityId) throw new Error("The schedule identity changed.");
+    return await Promise.race([messageContext(identity, messageId), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function messageContext(identity: AgentIdentity, messageId: string) {
   const own = identity.emailAddress?.trim().toLowerCase();
   if (!own) return;
-  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    // The SDK has no per-read abort option. Never let a late result alter the selected payload.
-    const original = await Promise.race([
-      identity.getMessage(messageId),
-      new Promise<undefined>((resolve) => {
-        timer = setTimeout(() => resolve(undefined), 1500);
-      }),
-    ]);
+    const original = await identity.getMessage(messageId);
     if (
       !original ||
       original.id !== messageId ||
@@ -42,8 +58,6 @@ async function lookup(
     return `\n\n${label}\n${JSON.stringify({ message_id: messageId, reply_to: address })}`;
   } catch {
     return;
-  } finally {
-    clearTimeout(timer);
   }
 }
 
