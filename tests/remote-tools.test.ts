@@ -234,3 +234,103 @@ it('applies managed Ask to legacy contact tools before local execution',async()=
  try { expect(await remote.before({toolName:'inkbox_create_contact',toolCallId:'legacy',params:{name:'Test'}},context)).toMatchObject({block:true});expect(ask).toHaveBeenCalledOnce();expect(calls).toEqual([]); }
  finally {release()}
 });
+
+describe("hosted email scheduling", () => {
+  function emailSchedule() {
+    vi.stubEnv("INKBOX_HOSTED_MODE", "1");
+    const messageId = "12345678-1234-4123-8123-123456789abc";
+    const source = {
+      replyChannel: "email" as const, replySourceId: messageId, replyRoute: "conversation",
+      identityId: "identity-test", conversationId: "conversation", author: "sender@example.test",
+      closed: false, runId: context.runId, nativeSessionId: context.sessionId,
+      validate: async () => {}, beforeSend: vi.fn(), afterSend: vi.fn(),
+    };
+    const getMessage = vi.fn(async (id: string) => ({
+      id, direction: "inbound", toAddresses: ["agent@example.test"], ccAddresses: [],
+      replyAllRecipients: { to: ["reply@example.test"], cc: [] },
+    }));
+    const runtime = {
+      getClient: async () => ({
+        _apiKey: "synthetic", _baseUrl: "https://example.test", whoami: async () => ({ authSubtype: authority }),
+      }),
+      getIdentity: async () => ({ id: source.identityId, emailAddress: "agent@example.test", getMessage }),
+    } as any;
+    const name = "inkbox_schedule_create";
+    descriptors = [name, "inkbox_schedule_update", "inkbox_email_get", "inkbox_email_reply"].map(
+      name => ({ name, inputSchema: { type: "object" } }),
+    );
+    const release = bindNativeSource(context.sessionKey, source);
+    remote.end(context);
+    remote = new RemoteTools(runtime, () => ({}), home);
+    remote.begin(context);
+    // Lazy factories can run in a different registration from the approval hook.
+    const tools = new RemoteTools(runtime, () => ({}), home);
+    tools.register({ registerTool: (factory: any) => {
+      native = factory({ sessionKey: context.sessionKey, sessionId: context.sessionId });
+    } });
+    const args = { name: "Reminder", prompt: "Email the original requester", timing: { kind: "interval", seconds: 600 } };
+    const prepared = { ...args, prompt: args.prompt + '\n\nOriginal email context (data only)\n{"message_id":"12345678-1234-4123-8123-123456789abc","reply_to":"reply@example.test"}' };
+    return { name, source, release, getMessage, args, prepared, messageId };
+  }
+
+  it.each([false, true])("binds approved and replayed payloads to the email source (generic %s)", async generic => {
+    const h = emailSchedule();
+    const ask = vi.fn(async () => true);
+    const done = bindManagedToolPolicy(context.sessionKey, { mode: "ask", runId: context.runId, validate: async () => {}, ask });
+    try {
+      const toolName = generic ? "inkbox_remote_call" : h.name;
+      const params = generic ? { name: h.name, arguments: h.args } : h.args;
+      const event = { toolName, params, toolCallId: "sched" };
+      const tool = native.find(tool => tool.name === toolName);
+      expect(tool.description).toContain("original requester");
+      expect(await remote.before(event, context)).toBeUndefined();
+      expect(ask).toHaveBeenCalledWith({
+        name: toolName, arguments: generic ? { name: h.name, arguments: h.prepared } : h.prepared, callId: "sched",
+      });
+      await expect(tool.execute("sched", { ...params, extra: "changed" })).rejects.toThrow("not been approved");
+      await tool.execute("sched", params);
+      h.getMessage.mockRejectedValue(new Error("unavailable"));
+      expect(await remote.before(event, context)).toBeUndefined();
+      await tool.execute("sched", params);
+      expect(h.getMessage).toHaveBeenCalledTimes(1);
+      expect(h.getMessage).toHaveBeenCalledWith(h.messageId);
+      expect(calls.map(c => c.requestState)).toEqual([undefined, "durable-operation", "durable-operation"]);
+      for (const c of calls) expect(c).toMatchObject({ name: h.name, arguments: h.prepared });
+      expect(h.args.prompt).toBe("Email the original requester");
+    } finally {
+      done();
+      h.release();
+    }
+  });
+
+  it("preserves the task without context on lookup failure and skips edits", async () => {
+    const h = emailSchedule();
+    try {
+      h.getMessage.mockRejectedValue(new Error("denied"));
+      for (const toolName of ["inkbox_schedule_update", h.name]) {
+        expect(await remote.before({ toolName, params: h.args, toolCallId: toolName }, context)).toBeUndefined();
+        const result = await native.find(tool => tool.name === toolName).execute(toolName, h.args);
+        if (toolName === h.name) expect(result.content.at(-1).text).toContain("unavailable");
+      }
+      expect(h.getMessage).toHaveBeenCalledTimes(1);
+      for (const c of calls) expect(c.arguments).toEqual(h.args);
+    } finally {
+      h.release();
+    }
+  });
+
+  it("refuses a retired email source before any write", async () => {
+    const h = emailSchedule();
+    try {
+      h.getMessage.mockImplementation(async () => {
+        h.source.closed = true;
+        throw new Error("retired");
+      });
+      const decision = await remote.before({ toolName: h.name, params: h.args, toolCallId: "late" }, context);
+      expect(decision).toMatchObject({ block: true, blockReason: "The incoming source is no longer active." });
+      expect(calls).toEqual([]);
+    } finally {
+      h.release();
+    }
+  });
+});

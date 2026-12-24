@@ -2656,6 +2656,7 @@ async function dispatchInboundTurn(
     const identity = await opts.runtime.getIdentity();
     opts.turn.nativeSource = {
       replyChannel: opts.turn.mode as "email" | "sms", replySourceId: opts.turn.storedMessageId ?? opts.turn.companionReply?.replyToMessageId ?? opts.turn.messageId,
+      emailGroup: opts.turn.mode === "email" && opts.turn.conversationKind === "group",
       replyRoute: opts.turn.conversationId ?? opts.turn.contactKey,
       identityId: identity.id, conversationId: opts.turn.conversationId ?? opts.turn.contactKey, author: opts.turn.remoteAddress ?? "", closed: false, marker: approvalMarker,
       validate: async () => { if (opts.abortSignal?.aborted) throw new Error("The incoming turn was cancelled."); await opts.turn.companionValidateBeforeDispatch?.(); },
@@ -6395,7 +6396,7 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
     return {
       bindNativeOwner: input.bindNativeOwner, nativeTerminal: input.nativeTerminal, media: input.media,
       nativeSource: !input.commandAuthorized && (input.channel === "mail" || input.channel === "whatsapp" || input.channel === "slack" || (input.channel === "imessage" && opts.account.config.imessageThreadedReplies)) ? {
-        ...(input.channel === "mail" ? { replyChannel: "email" as const, replySourceId: input.reply.replyToMessageId ?? input.messageId, replyRoute: input.reply.conversationId } : {}),
+        ...(input.channel === "mail" ? { emailGroup: true, replyChannel: "email" as const, replySourceId: input.reply.replyToMessageId ?? input.messageId, replyRoute: input.reply.conversationId } : {}),
         whatsapp: input.channel === "whatsapp", whatsappGroup: whatsappGroup(input.event.data?.message), sourceMessageId: input.messageId,
         identityId: input.reply.identityId!, conversationId: input.reply.conversationId, replyToMessageId: input.reply.replyToMessageId ?? undefined,
         slackRoute: input.reply.slackRoute, author: input.author, companion: input.event.companion.phase !== "ordinary", closed: false, validate: input.validateBeforeDispatch, validateUpload: input.validateToolUpload, beforeSend: input.beforeToolSend, whatsappMediaUpload: input.whatsappMediaUpload, whatsappReplyTarget: input.whatsappReplyTarget, whatsappReplyDestination: input.whatsappReplyDestination, afterSend: input.afterToolSend, rejectSend: input.rejectToolSend, afterUpload: input.afterToolUpload, rejectUpload: input.rejectToolUpload, beforeUpload: input.beforeToolUpload, inspectUpload: input.inspectToolUpload,

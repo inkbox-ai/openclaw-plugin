@@ -1,3 +1,4 @@
+import { hostedEventModel } from "./src/hosted-model.js";
 import { RemoteTools } from "./src/remote-tools.js";
 import { recordInkboxReplyLifecycle } from "./src/reply-capture.js";
 import { bindNativeSourceRun, guardNativeSourceTool, recordNativeSourceProgress } from "./src/native-source.js";
@@ -179,6 +180,7 @@ function registerInkboxTools(api: any): void {
 
 
 function registerHostedCallSettlementHooks(api: any): void {
+  api.on("before_model_resolve", hostedEventModel);
   api.on("before_prompt_build", conversationPrompt);
   api.registerAgentEventSubscription({
     id: "inkbox-reply-outcomes",

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.34 (unreleased)
+
+- Keep the original reply address for reminders scheduled from a direct email. Respect the selected model when an event resumes.
+
 ## 0.2.33 (unreleased)
 
 ### Added
