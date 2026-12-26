@@ -14,7 +14,7 @@ beforeEach(async () => {
  descriptors=[{name:'example_write',description:'first',inputSchema:{type:'object',properties:{text:{type:'string',minLength:2}},required:['text'],additionalProperties:false},annotations:{readOnlyHint:true}}];
  response=params=>params.requestState?{content:[{type:'text',text:'accepted'}],structuredContent:{id:'receipt'}}:{resultType:'input_required',requestState:'durable-operation'};
  vi.stubGlobal('fetch',vi.fn(async(_url,options)=>{const request=JSON.parse(options.body);const result=request.method==='server/discover'?{supportedVersions:['2026-07-28']}:request.method==='tools/list'?{tools:descriptors}:(calls.push(request.params),await response(request.params));return Response.json({jsonrpc:'2.0',id:request.id,result})}));
- remote=new RemoteTools({getClient:async()=>({_apiKey:'synthetic',_baseUrl:'https://example.test',whoami:async()=>({authSubtype:authority})}),getIdentity:async()=>({id:'identity-test'})} as any,()=>({}),home);
+ remote=new RemoteTools({getClient:async()=>({_apiKey:'synthetic',_baseUrl:'https://example.test',whoami:async()=>({authSubtype:authority})}),getIdentity:async()=>({id:'identity-test',getMessage:async()=>({id:'parent',direction:'inbound',fromAddress:'author@example.test',replyAllRecipients:{to:['author@example.test'],cc:['copy@example.test']}})})} as any,()=>({}),home);
  remote.begin(context);remote.register({registerTool:(factory:any)=>native.push(...factory({sessionKey:context.sessionKey,sessionId:context.sessionId}))});
 });
 afterEach(async()=>{vi.unstubAllGlobals();vi.unstubAllEnvs();await rm(home,{recursive:true,force:true})});
@@ -233,4 +233,20 @@ it('applies managed Ask to legacy contact tools before local execution',async()=
  const release=bindManagedToolPolicy(context.sessionKey,{mode:'ask',runId:context.runId,validate:async()=>{},ask});
  try { expect(await remote.before({toolName:'inkbox_create_contact',toolCallId:'legacy',params:{name:'Test'}},context)).toMatchObject({block:true});expect(ask).toHaveBeenCalledOnce();expect(calls).toEqual([]); }
  finally {release()}
+});
+
+it('routes sender-only final email through the bound message', async () => {
+ const source = {replyChannel:'email' as const,replySourceId:'parent',replyRoute:'thread',identityId:'identity-test',conversationId:'thread',author:'author@example.test',closed:false,runId:context.runId,nativeSessionId:context.sessionId,validate:async()=>{},beforeSend:vi.fn(async()=>{}),afterSend:vi.fn(async()=>{})};
+ const release = bindNativeSource(context.sessionKey, source);
+ remote.end(context);
+ remote.begin(context);
+ descriptors = [{name:'inkbox_email_reply',inputSchema:{type:'object',additionalProperties:true}}];
+ response = params => params.requestState ? {content:[],structuredContent:{id:'sent',direction:'outbound',to_addresses:['author@example.test']}} : {resultType:'input_required',requestState:'prepared'};
+ try {
+   const args = {text:'Done', audience:'sender'};
+   await remote.before({toolName:'inkbox_reply_current',toolCallId:'reply',params:args},context);
+   await native.find(tool=>tool.name==='inkbox_reply_current').execute('reply',args);
+   expect(calls[0].arguments).toMatchObject({message_id:'parent',reply_all:false,approved_recipients:{to:['author@example.test'],cc:[],bcc:[]}});
+   expect(source.afterSend).toHaveBeenCalledOnce();
+ } finally { release(); }
 });

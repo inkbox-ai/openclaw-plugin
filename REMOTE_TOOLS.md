@@ -43,3 +43,10 @@ are retired. Do not delete them to retry an uncertain send.
 
 Native contracts are tested against OpenClaw 2026.5.27. Source development uses the
 published SDK version in `pnpm-lock.yaml`. The plugin requires SDK 0.7.63 or later.
+
+### Choosing an email audience
+
+For a final email answer, use `inkbox_reply_current` with
+`{"text":"Thanks","audience":"sender"}` to reply only to the original sender.
+Omitting `audience` or choosing `"all"` keeps reply-all. Reuse the same text
+and audience on retry. Do not follow a final send with a separate confirmation.

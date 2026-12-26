@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.35 (unreleased)
+
+- Choose sender-only delivery for final email replies with `inkbox_reply_current`. The default remains reply-all.
+
 ## 0.2.34 (unreleased)
 
 ### Fixed

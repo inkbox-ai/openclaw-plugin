@@ -12,7 +12,7 @@ const journalPath = (source: NativeSource, home: string) => join(home, "remote-r
 const equal = (actual: unknown, expected: string[], email = false) => Array.isArray(actual) && actual.every(value => typeof value === "string") &&
   JSON.stringify([...new Set(actual.map(value => email ? value.toLowerCase() : value))].sort()) === JSON.stringify([...new Set(expected.map(value => email ? value.toLowerCase() : value))].sort());
 
-export async function terminalReceipt(runtime: InkboxRuntime, source: NativeSource, home = statePaths().dir): Promise<string | undefined> {
+export async function terminalReceipt(runtime: InkboxRuntime, source: NativeSource, home = statePaths().dir, audience: string = "all"): Promise<string | undefined> {
   if (!source.replyChannel || !source.replySourceId) return;
   try { await lstat(journalPath(source, home)); } catch (error: any) { if (error.code === "ENOENT") return; throw error; }
   const client = await runtime.getClient();
@@ -27,18 +27,22 @@ export async function terminalReceipt(runtime: InkboxRuntime, source: NativeSour
 export async function terminalReply(remote: RemoteMcp, runtime: InkboxRuntime, source: NativeSource, text: string,
   validate: () => Promise<void>,
   call: (name: string, args: Record<string, unknown>, operation: string, journal: string, submit: () => Promise<void>) => Promise<RemoteToolResult>,
-  home = statePaths().dir): Promise<RemoteToolResult> {
+  home = statePaths().dir, audience: string = "all"): Promise<RemoteToolResult> {
+  const senderOnly = audience === "sender";
+  if (audience !== "all" && (!senderOnly || source.replyChannel !== "email"))
+    throw new Error("Choose all or sender for email replies only");
   if (!source.replyChannel || !source.replySourceId || !source.replyRoute || !text.trim() || text.length > 12000) throw new Error("A final reply requires an admitted email or direct SMS source and bounded text.");
   await validate();
-  const key = sourceKey(source), operation = `terminal:${key}:${hash(text).slice(0, 32)}`, path = journalPath(source, home);
+  const key = sourceKey(source), operation = `terminal:${key}:${hash(senderOnly ? ["sender", text] : text).slice(0, 32)}`, path = journalPath(source, home);
   const journal = remote.terminalReplies({ journalPath: path }), prior = journal.lookup(key);
   if (prior?.state === "accepted") return { content: [{ type: "text", text: "The final reply was already accepted." }], structuredContent: { accepted_id: prior.acceptedId } };
   let name: string, args: Record<string, unknown>, to: string[], cc: string[] = [];
   if (source.replyChannel === "email") {
     const identity = await runtime.getIdentity(), original = await identity.getMessage(source.replySourceId);
     if (identity.id !== source.identityId || original.id !== source.replySourceId || original.direction !== "inbound" || !original.replyAllRecipients) throw new Error("The original reply destination is unavailable.");
-    to = original.replyAllRecipients.to; cc = original.replyAllRecipients.cc;
-    name = "inkbox_email_reply"; args = { message_id: source.replySourceId, reply_all: true, approved_recipients: { to, cc, bcc: [] }, body_text: text, idempotency_key: operation };
+    if (senderOnly && !original.fromAddress?.trim()) throw new Error("The original sender is unavailable");
+    to = senderOnly ? [original.fromAddress] : original.replyAllRecipients.to; cc = senderOnly ? [] : original.replyAllRecipients.cc;
+    name = "inkbox_email_reply"; args = { message_id: source.replySourceId, reply_all: !senderOnly, approved_recipients: { to, cc, bcc: [] }, body_text: text, idempotency_key: operation };
   } else {
     to = [source.author]; name = "inkbox_text_send"; args = { to, text, idempotency_key: operation };
   }
