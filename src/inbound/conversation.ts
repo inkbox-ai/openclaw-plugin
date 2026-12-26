@@ -73,15 +73,15 @@ export function conversationPrompt(event: Input, run: Run) {
 export function conversationGate(event: Input, run: Run) {
   const entry = match(event, run);
   // A scoped session cannot resume a turn after losing its transient binding.
-  if (!entry && run.sessionKey?.includes(":inkbox:direct:conversation:"))
-    return { outcome: "block" as const, reason: "Conversation context unavailable." };
-  if (
-    entry &&
-    (entry.failed || !run.runId || entry.runId !== run.runId || !event.systemPrompt?.includes(entry.placeholder))
-  ) {
-    if (entry.runId && entry.runId === run.runId) entry.failed = true;
-    return { outcome: "block" as const, reason: "Conversation context unavailable." };
+  if (!entry && !run.sessionKey?.includes(":inkbox:direct:conversation:")) return;
+  if (entry && !entry.failed && run.runId && entry.runId === run.runId && event.systemPrompt?.includes(entry.placeholder)) return;
+  // Even an ambiguous prompt can produce a fallback for the dispatch that owns this run.
+  if (run.runId) {
+    for (const active of pending.values()) {
+      if (active.key === run.sessionKey && active.runId === run.runId) active.failed = true;
+    }
   }
+  return { outcome: "block" as const, reason: "Conversation context unavailable." };
 }
 
 // Only a source reference may survive queueing and process restarts.

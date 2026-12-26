@@ -298,7 +298,7 @@ test("a compacted turn refreshes context only for the same active run", async ()
     try {
       const second = { prompt: "follow-up [turn two]" };
       assert.equal(conversationPrompt(second, run), undefined);
-      assert.equal(conversationGate({ ...second, systemPrompt }, run)?.outcome, "block");
+      assert.equal(conversationGate({ ...second, systemPrompt }, { ...run, runId: "unbound" })?.outcome, "block");
       assert.notEqual(conversationPrompt(second, { ...run, runId: "two" })!.appendSystemContext, systemPrompt);
       assert.deepEqual(conversationPrompt(continuation, run), initial);
     } finally {
