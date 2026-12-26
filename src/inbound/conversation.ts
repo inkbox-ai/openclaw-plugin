@@ -4,7 +4,7 @@ import { localDeliveryMode } from "./inbound-events.js";
 
 type Input = { prompt?: string; systemPrompt?: string };
 type Run = { sessionKey?: string; runId?: string };
-type Pending = { placeholder: string; key: string; runId?: string; failed?: boolean };
+type Pending = { placeholder: string; key: string; runId?: string; rendered?: boolean; failed?: boolean };
 
 // Registration and inbound dispatch can load separate instances of the plugin.
 const symbol = Symbol.for("inkbox.conversation.v1");
@@ -27,14 +27,13 @@ export function registerBackground(
   pending.set(marker, entry);
   // OpenClaw can turn a rejected provider hook into an ordinary reply. Keep
   // the denial on this turn even when the host catches or retries the error.
-  let rendered = false;
   renderers.set(placeholder, async () => {
     try {
       if (!entry.runId || entry.failed || pending.get(marker) !== entry) throw new Error("Conversation unavailable.");
       const current = await refresh();
       if (entry.failed || pending.get(marker) !== entry || current?.session_key !== sessionKey)
         throw new Error("Conversation unavailable.");
-      rendered = true;
+      entry.rendered = true;
       return current.context;
     } catch (error) {
       entry.failed = true;
@@ -43,7 +42,7 @@ export function registerBackground(
   });
   return {
     get failed() { return entry.failed === true; },
-    get rendered() { return rendered; },
+    get rendered() { return entry.rendered === true; },
     release() {
       if (pending.get(marker) === entry) pending.delete(marker);
       renderers.delete(placeholder);
@@ -52,15 +51,21 @@ export function registerBackground(
 }
 
 function match(event: Input, run: Run) {
+  // After compaction OpenClaw can replace the prompt but keep the same live run.
+  let found: Pending | undefined;
   for (const [marker, entry] of pending) {
-    if (entry.key === run.sessionKey && event.prompt?.includes(marker)) return entry;
+    const marked = event.prompt?.includes(marker);
+    const sameRun = run.runId && entry.key === run.sessionKey && entry.runId === run.runId;
+    if (!marked && !sameRun) continue;
+    if (found || entry.key !== run.sessionKey || (!marked && !entry.rendered)) return;
+    found = entry;
   }
-  return undefined;
+  return found;
 }
 
 export function conversationPrompt(event: Input, run: Run) {
   const entry = match(event, run);
-  if (!entry || !run.runId || (entry.runId && entry.runId !== run.runId)) return;
+  if (!entry || entry.failed || !run.runId || (entry.runId && entry.runId !== run.runId)) return;
   entry.runId = run.runId;
   return { appendSystemContext: entry.placeholder };
 }
@@ -73,8 +78,10 @@ export function conversationGate(event: Input, run: Run) {
   if (
     entry &&
     (entry.failed || !run.runId || entry.runId !== run.runId || !event.systemPrompt?.includes(entry.placeholder))
-  )
+  ) {
+    if (entry.runId && entry.runId === run.runId) entry.failed = true;
     return { outcome: "block" as const, reason: "Conversation context unavailable." };
+  }
 }
 
 // Only a source reference may survive queueing and process restarts.
