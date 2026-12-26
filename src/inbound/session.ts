@@ -2649,7 +2649,7 @@ async function dispatchInboundTurn(
   const messagingTurn = ["sms", "email", "imessage", "whatsapp", "slack"].includes(opts.turn.mode);
   const silentSendCapture = opts.deliveryOverride?.captureSilentSend || (messagingTurn && (!opts.deliveryOverride || opts.turn.companionReply))
     ? beginSilentSendCapture(effectiveSessionKey) : undefined;
-  const nativeOwner = opts.turn.bindNativeOwner && opts.turn.nativeTerminal ? trackNativeOwner(effectiveSessionKey, opts.turn.bindNativeOwner, opts.turn.nativeTerminal) : undefined;
+  const nativeOwner = opts.turn.bindNativeOwner && opts.turn.nativeTerminal ? trackNativeOwner(effectiveSessionKey, opts.turn.bindNativeOwner, opts.turn.nativeTerminal, Boolean(conversation)) : undefined;
   if (opts.turn.nativeSource && nativeOwner) opts.turn.nativeSource.marker = nativeOwner.marker;
   const approvalMarker = (silentSendCapture?.marker ?? `[Inkbox turn correlation: ${randomUUID()}]`) + (nativeOwner ? `\n${nativeOwner.marker}` : "");
   if (!opts.turn.deliveryFailureNotification && ["message.received", "text.received"].includes(String((opts.turn.raw as any)?.event_type)) && !opts.turn.nativeSource && !opts.turn.commandAuthorized && (opts.turn.mode === "email" && (opts.turn.storedMessageId || opts.turn.companionReply?.replyToMessageId) || opts.turn.mode === "sms" && opts.turn.conversationKind !== "group" && opts.turn.remoteAddress)) {
@@ -2948,7 +2948,7 @@ async function dispatchInboundTurn(
   } finally {
     background?.release();
     releaseReplyCapture?.();
-    nativeOwner?.close();
+    const terminal = nativeOwner?.close();
     releaseNativeSource?.();
     releaseApprovalTurn();
     if (silentSendCapture) {
@@ -2969,6 +2969,7 @@ async function dispatchInboundTurn(
     if (opts.a2aContext) {
       clearActiveA2ATurn(effectiveSessionKey, opts.a2aContext);
     }
+    await terminal;
     // A committed reset remains successful even if its acknowledgment delivery fails.
     if (opts.turn.contextResetExpected && approvalBinding.resetCommitted) await acknowledgeBackgroundContext();
   }

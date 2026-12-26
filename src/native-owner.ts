@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { revokeNativeSourceRun } from "./native-source.js";
 
-type Owner = { sessionKey: string; marker: string; runId?: string; closed: boolean; bind(sessionKey: string, runId: string): Promise<void>; terminal(): Promise<void> };
+type Owner = { sessionKey: string; marker: string; runId?: string; attemptEnded?: boolean; closed: boolean; bind(sessionKey: string, runId: string): Promise<void>; terminal(): Promise<void> };
 const registry = Symbol.for("inkbox.native-owner.v1");
 const state = globalThis as typeof globalThis & { [registry]?: Set<Owner> };
 const owners = state[registry] ??= new Set<Owner>();
@@ -11,14 +11,26 @@ const retired = retiredState[retiredKey] ??= new Set<string>();
 export function guardRetiredNativeRun(_event: unknown, context: { runId?: string }) {
   if (context.runId && retired.has(context.runId)) return { block: true, blockReason: "This source turn has already ended or is being fenced. Its tools cannot act on a successor turn." };
 }
-export function trackNativeOwner(sessionKey: string, bind: Owner["bind"], terminal: Owner["terminal"]) {
-  const owner: Owner = { sessionKey, marker: `[Inkbox durable turn: ${randomUUID()}]`, bind, terminal, closed: false };
+export function trackNativeOwner(sessionKey: string, bind: Owner["bind"], terminal: Owner["terminal"], deferTerminal = false) {
+  const owner: Owner = { sessionKey, marker: `[Inkbox durable turn: ${randomUUID()}]`, bind, terminal, closed: false, attemptEnded: deferTerminal ? false : undefined };
   owners.add(owner);
-  return { marker: owner.marker, close() { owner.closed = true; if (owner.runId) retired.add(owner.runId); owners.delete(owner); } };
+  return {
+    marker: owner.marker,
+    close() {
+      if (owner.closed) return;
+      owner.closed = true;
+      if (owner.runId) retired.add(owner.runId);
+      owners.delete(owner);
+      if (owner.attemptEnded) return owner.terminal();
+    },
+  };
 }
 export async function bindNativeOwner(event: { prompt?: string }, context: { sessionKey?: string; runId?: string }) {
   if (!context.sessionKey || !context.runId || typeof event.prompt !== "string") return;
-  for (const owner of owners) if (!owner.closed && !owner.runId && owner.sessionKey === context.sessionKey && event.prompt.includes(owner.marker)) {
+  for (const owner of owners) {
+    if (owner.closed || owner.sessionKey !== context.sessionKey) continue;
+    if (owner.runId === context.runId && owner.attemptEnded) owner.attemptEnded = false;
+    if (owner.runId || !event.prompt.includes(owner.marker)) continue;
     // Ownership must survive a restart before native model/tool execution begins.
     owner.runId = context.runId;
     try { await owner.bind(context.sessionKey, context.runId); }
@@ -30,7 +42,11 @@ export async function bindNativeOwner(event: { prompt?: string }, context: { ses
   }
 }
 export async function settleNativeOwner(_event: unknown, context: { sessionKey?: string; runId?: string }) {
-  for (const owner of owners) if (!owner.closed && owner.sessionKey === context.sessionKey && owner.runId && owner.runId === context.runId) await owner.terminal();
+  for (const owner of owners) if (!owner.closed && owner.sessionKey === context.sessionKey && owner.runId && owner.runId === context.runId) {
+    // OpenClaw emits agent_end for each attempt, including one followed by compaction.
+    if (owner.attemptEnded !== undefined) owner.attemptEnded = true;
+    else await owner.terminal();
+  }
 }
 /** A timeout, missing run, or accepted abort alone is not terminal evidence. */
 export async function fenceNativeOwner(sessionKey: string, runId: string): Promise<boolean> {

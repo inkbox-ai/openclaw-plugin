@@ -279,6 +279,50 @@ conversationTest("a discovered task must recover the current caller's message be
 });
 
 
+test("a compacted turn refreshes context only for the same active run", async () => {
+  const sessionKey = "agent:main:inkbox:direct:conversation:scope";
+  const run = { sessionKey, runId: "one" };
+  const original = { prompt: "question [turn one]" };
+  const continuation = { prompt: "Continue from the latest tool result." };
+  const refresh = vi.fn(async () => ({ session_key: "scope", context: "fresh" }));
+  const binding = registerBackground(sessionKey, "[turn one]", "scope", refresh);
+  try {
+    assert.equal(conversationPrompt(continuation, run), undefined);
+    const initial = conversationPrompt(original, run)!;
+    const systemPrompt = initial.appendSystemContext;
+    assert.equal(conversationGate({ ...original, systemPrompt }, run), undefined);
+    const render = (globalThis as any)[Symbol.for("inkbox.conversation.requests.v1")].get(systemPrompt);
+    assert.equal(await render(), "fresh");
+
+    const next = registerBackground(sessionKey, "[turn two]", "scope", refresh);
+    try {
+      const second = { prompt: "follow-up [turn two]" };
+      assert.equal(conversationPrompt(second, run), undefined);
+      assert.equal(conversationGate({ ...second, systemPrompt }, { ...run, runId: "unbound" })?.outcome, "block");
+      assert.notEqual(conversationPrompt(second, { ...run, runId: "two" })!.appendSystemContext, systemPrompt);
+      assert.deepEqual(conversationPrompt(continuation, run), initial);
+    } finally {
+      next.release();
+    }
+    for (const input of [original, continuation])
+      assert.equal(conversationGate({ ...input, systemPrompt }, run), undefined);
+    refresh.mockResolvedValueOnce({ session_key: "scope", context: "updated" });
+    assert.equal(await render(), "updated");
+    for (const other of [{ ...run, runId: "two" }, { sessionKey }, { ...run, sessionKey: sessionKey + "-other" }]) {
+      assert.equal(conversationPrompt(continuation, other), undefined);
+      assert.equal(conversationGate({ ...continuation, systemPrompt }, other)?.outcome, "block");
+    }
+    refresh.mockResolvedValueOnce({ session_key: "changed", context: "unavailable" });
+    await assert.rejects(render());
+    assert.equal(conversationPrompt(continuation, run), undefined);
+    assert.equal(conversationGate({ ...continuation, systemPrompt }, run)?.outcome, "block");
+  } finally {
+    binding.release();
+  }
+  assert.equal(conversationPrompt(continuation, run), undefined);
+  assert.equal(conversationGate(continuation, run)?.outcome, "block");
+});
+
 test("a scoped run needs its own live binding even with no history", () => {
   const run = { sessionKey: "agent:main:inkbox:direct:conversation:scope", runId: "live" };
   const request = { prompt: "marker" };
