@@ -14,7 +14,9 @@ import { createCompanionReceiver, readCompanionQueueSummary } from "../../src/in
 import { createInkboxSessionBridge } from "../../src/inbound/session.js";
 import { bindNativeOwner, fenceNativeOwner, guardRetiredNativeRun, trackNativeOwner, settleNativeOwner } from "../../src/native-owner.js";
 import { dispatchInbound } from "../../src/inbound/dispatch.js";
-import { activeNativeSource } from "../../src/native-source.js";
+import * as conversation from "../../src/inbound/conversation.js";
+import { registerSlackTools } from "../../src/tools/slack.js";
+import { activeNativeSource, bindNativeSourceRun } from "../../src/native-source.js";
 import { uploadSlackSourceFile } from "../../src/slack-files.js";
 const approvalHandlers: Array<{ stop(): Promise<void> }> = [];
 const bridges: ReturnType<typeof createInkboxSessionBridge>[] = [];
@@ -629,6 +631,38 @@ describe("Slack native host channel-wide Companion", () => {
     const count = next.dispatchReply.mock.calls.length;
     await dispatchInbound(stop, next.bridge.handlers); await next.bridge.catchUpCompanion();
     expect(next.dispatchReply).toHaveBeenCalledTimes(count);
+  });
+  it("sends one Slack reply through the original tool route after a continuation", async () => {
+    const f = slackBridge();
+    const refresh = vi.spyOn(conversation, "takeBackground").mockResolvedValue({ session_key: "scope", context: "fresh" });
+    try {
+      f.dispatchReply.mockImplementation(async (input: any) => {
+        const run = { sessionKey: input.routeSessionKey, runId: "slack-continuation" };
+        const original = input.ctxPayload.message.bodyForAgent;
+        for (const prompt of [original, "Continue from the latest tool result."]) {
+          const systemPrompt = conversation.conversationPrompt({ prompt }, run)!.appendSystemContext;
+          const event = { prompt: original, systemPrompt };
+          if (conversation.conversationGate(event, run)) throw new Error("Conversation blocked");
+          bindNativeSourceRun(event, run);
+          await bindNativeOwner(event, run);
+          await (globalThis as any)[Symbol.for("inkbox.conversation.requests.v1")].get(systemPrompt)();
+          if (prompt !== original) {
+            const tools: any[] = [];
+            registerSlackTools({ registerTool: (factory: any) => tools.push(factory(run)) }, f.runtime as any, () => f.settings);
+            const send = tools.find(tool => tool.name === "inkbox_slack_send_message");
+            await send.execute("reply", { connectionId, conversationId: "CROOM", text: "Done", idempotencyKey: "reply" });
+          }
+          await settleNativeOwner({}, run);
+        }
+        await input.delivery.deliver({ text: "Done" }, { kind: "final" });
+        return { dispatched: true };
+      });
+      await dispatchInbound({ ...slackEvent(1, null), _inkboxConversation: true }, f.bridge.handlers);
+      await f.bridge.catchUpCompanion();
+      expect(f.slack.sendMessage).toHaveBeenCalledOnce();
+      expect(f.slack.sendMessage).toHaveBeenCalledWith(connectionId, expect.objectContaining({ conversationId: "CROOM", text: "Done", idempotencyKey: "reply" }));
+      expect(Object.values((await readJournal()).jobs)).toContainEqual(expect.objectContaining({ state: "done", nativeComplete: true }));
+    } finally { refresh.mockRestore(); }
   });
   it("uploads host reply media from local bytes before delivering Slack-formatted final text", async () => {
     const f = slackBridge(), path = join(state.dir, "chart.png");

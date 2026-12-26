@@ -1598,12 +1598,13 @@ describe("createInkboxSessionBridge", () => {
     expect(channelRuntime.inbound.dispatchReply).toHaveBeenCalledTimes(1);
   });
 
-  it.each(["revoked", "scope change", "after tool", "rethrow"])(
-    "blocks fallback replies after a failed provider refresh (%s)",
+  it.each(["revoked", "scope change", "after tool", "rethrow", "missing context", "ambiguous", "before render"])(
+    "blocks fallback replies after a conversation failure (%s)",
     async (failure) => {
       const projection = { session_key: "scope", context: "temporary" };
       const take = vi.spyOn(conversation, "takeBackground").mockResolvedValueOnce(projection);
-      if (failure === "after tool") take.mockResolvedValueOnce(projection);
+      const afterTool = failure === "after tool" || failure === "missing context" || failure === "ambiguous";
+      if (afterTool) take.mockResolvedValueOnce(projection);
       if (failure === "scope change") take.mockResolvedValueOnce({ ...projection, session_key: "other" });
       else take.mockRejectedValueOnce({ statusCode: 410 });
       try {
@@ -1616,8 +1617,18 @@ describe("createInkboxSessionBridge", () => {
           const run = { sessionKey: params.routeSessionKey, runId: "refresh" };
           const prompt = conversation.conversationPrompt({ prompt: marker }, run)!;
           const render = (globalThis as any)[Symbol.for("inkbox.conversation.requests.v1")].get(prompt.appendSystemContext);
-          if (failure === "after tool") expect(await render()).toBe("temporary");
-          await expect(render()).rejects.toBeDefined();
+          if (afterTool) expect(await render()).toBe("temporary");
+          if (failure === "ambiguous") {
+            const other = conversation.registerBackground(params.routeSessionKey, "[other turn]", "scope", async () => projection);
+            try {
+              expect(conversation.conversationGate({ prompt: "[other turn]", systemPrompt: prompt.appendSystemContext }, run)?.outcome).toBe("block");
+              expect(other.failed).toBe(false);
+            } finally { other.release(); }
+          } else if (failure === "missing context" || failure === "before render") {
+            expect(conversation.conversationGate({ prompt: "Continue" }, run)?.outcome).toBe("block");
+          } else {
+            await expect(render()).rejects.toBeDefined();
+          }
           expect(params.dispatcherOptions.transformReplyPayload(fallback)).toBeNull();
           await params.delivery.deliver(fallback, { kind: "final" });
           if (failure === "rethrow") throw new Error("Provider unavailable");
@@ -1631,9 +1642,9 @@ describe("createInkboxSessionBridge", () => {
         const event = { ...textWebhookEvent({ text: "hello", conversationId: "thread" }),
           id: "event", _inkboxConversation: true, _inkboxBackground: "ref" };
         await bridge.handlers.onText?.(event);
-        expect(take).toHaveBeenCalledTimes(failure === "after tool" ? 3 : 2);
+        expect(take).toHaveBeenCalledTimes(failure === "before render" ? 1 : failure === "after tool" ? 3 : 2);
         expect(sendText).not.toHaveBeenCalled();
-        expect(await bridge.deliveryState(event)).toEqual(failure === "after tool"
+        expect(await bridge.deliveryState(event)).toEqual(afterTool
           ? "uncertain" : { state: "failed", code: "native_dispatch_failed" });
       } finally {
         take.mockRestore();

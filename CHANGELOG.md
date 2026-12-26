@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.34 (unreleased)
+
+### Fixed
+
+- Keep conversations going when OpenClaw summarizes a long turn after tool use.
+
 ## 0.2.33 (unreleased)
 
 ### Added
