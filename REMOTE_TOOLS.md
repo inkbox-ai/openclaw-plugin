@@ -47,6 +47,6 @@ published SDK version in `pnpm-lock.yaml`. The plugin requires SDK 0.7.63 or lat
 ### Choosing an email audience
 
 For a final email answer, use `inkbox_reply_current` with
-`{"text":"Thanks","audience":"sender"}` to reply only to the original sender.
+`{"text":"Thanks","audience":"sender"}` to use only the sender's reply address (including Reply-To).
 Omitting `audience` or choosing `"all"` keeps reply-all. Reuse the same text
 and audience on retry. Do not follow a final send with a separate confirmation.

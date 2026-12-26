@@ -12,7 +12,7 @@ const journalPath = (source: NativeSource, home: string) => join(home, "remote-r
 const equal = (actual: unknown, expected: string[], email = false) => Array.isArray(actual) && actual.every(value => typeof value === "string") &&
   JSON.stringify([...new Set(actual.map(value => email ? value.toLowerCase() : value))].sort()) === JSON.stringify([...new Set(expected.map(value => email ? value.toLowerCase() : value))].sort());
 
-export async function terminalReceipt(runtime: InkboxRuntime, source: NativeSource, home = statePaths().dir, audience: string = "all"): Promise<string | undefined> {
+export async function terminalReceipt(runtime: InkboxRuntime, source: NativeSource, home = statePaths().dir): Promise<string | undefined> {
   if (!source.replyChannel || !source.replySourceId) return;
   try { await lstat(journalPath(source, home)); } catch (error: any) { if (error.code === "ENOENT") return; throw error; }
   const client = await runtime.getClient();
@@ -40,8 +40,8 @@ export async function terminalReply(remote: RemoteMcp, runtime: InkboxRuntime, s
   if (source.replyChannel === "email") {
     const identity = await runtime.getIdentity(), original = await identity.getMessage(source.replySourceId);
     if (identity.id !== source.identityId || original.id !== source.replySourceId || original.direction !== "inbound" || !original.replyAllRecipients) throw new Error("The original reply destination is unavailable.");
-    if (senderOnly && !original.fromAddress?.trim()) throw new Error("The original sender is unavailable");
-    to = senderOnly ? [original.fromAddress] : original.replyAllRecipients.to; cc = senderOnly ? [] : original.replyAllRecipients.cc;
+    if (senderOnly && (original.replyAllRecipients.to.length !== 1 || !original.replyAllRecipients.to[0]?.trim())) throw new Error("The original reply address is unavailable");
+    to = original.replyAllRecipients.to; cc = senderOnly ? [] : original.replyAllRecipients.cc;
     name = "inkbox_email_reply"; args = { message_id: source.replySourceId, reply_all: !senderOnly, approved_recipients: { to, cc, bcc: [] }, body_text: text, idempotency_key: operation };
   } else {
     to = [source.author]; name = "inkbox_text_send"; args = { to, text, idempotency_key: operation };
