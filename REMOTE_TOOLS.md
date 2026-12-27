@@ -44,6 +44,22 @@ are retired. Do not delete them to retry an uncertain send.
 Native contracts are tested against OpenClaw 2026.5.27. Source development uses the
 published SDK version in `pnpm-lock.yaml`. The plugin requires SDK 0.7.63 or later.
 
+### Choosing an email audience
+
+For a final email answer, use `inkbox_reply_current` with
+`{"text":"Thanks","audience":"sender"}` to use only the sender's reply address (including Reply-To).
+Omitting `audience` or choosing `"all"` keeps reply-all. Reuse the same text
+and audience on retry. Do not follow a final send with a separate confirmation.
+
+A direct `inkbox_email_reply` to this message also counts as final. If the request
+was submitted but delivery is uncertain, the automatic reply is withheld.
+Use a separate send for progress updates or unrelated messages.
+
+If a reply is explicitly rejected for a recipient mismatch, correct the recipients
+and retry. A rejected sender-only reply never becomes an automatic group reply.
+If delivery is uncertain, check the sent messages before taking further action.
+Retry state can expire. Never start a new send to resolve an unknown outcome. An earlier accepted reply never sends a second body.
+
 ## Schedules from direct email
 
 When a hosted Persistent agent creates a schedule from direct email, the plugin

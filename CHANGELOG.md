@@ -1,8 +1,20 @@
 # Changelog
 
-## 0.2.34 (unreleased)
+## 0.2.36 (unreleased)
 
 - Keep the original reply address for reminders scheduled from a direct email. Respect the selected model when an event resumes.
+
+## 0.2.35 (unreleased)
+
+- Choose sender-only delivery for final email replies with `inkbox_reply_current`. The default remains reply-all.
+- A direct reply to the current email counts as the final answer. Use a separate send for progress updates.
+- Retry a corrected email after a confirmed rejection. An uncertain send still suppresses automatic follow-ups.
+
+## 0.2.34 (unreleased)
+
+### Fixed
+
+- Keep conversations going when OpenClaw summarizes a long turn after tool use.
 
 ## 0.2.33 (unreleased)
 

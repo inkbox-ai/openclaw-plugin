@@ -1706,7 +1706,7 @@ async function deliverReply(
   }
   if (params.automaticFinal && params.turn.nativeSource?.replyChannel) {
     const receipt = await terminalReceipt(params.runtime, params.turn.nativeSource);
-    if (receipt) return receipt;
+    if (receipt !== undefined) return receipt ?? undefined;
   }
   if (params.turn.mode === "warmup" || params.turn.mode === "external") {
     // No delivery channel: warmup turns are hidden, and external events have
@@ -2649,7 +2649,7 @@ async function dispatchInboundTurn(
   const messagingTurn = ["sms", "email", "imessage", "whatsapp", "slack"].includes(opts.turn.mode);
   const silentSendCapture = opts.deliveryOverride?.captureSilentSend || (messagingTurn && (!opts.deliveryOverride || opts.turn.companionReply))
     ? beginSilentSendCapture(effectiveSessionKey) : undefined;
-  const nativeOwner = opts.turn.bindNativeOwner && opts.turn.nativeTerminal ? trackNativeOwner(effectiveSessionKey, opts.turn.bindNativeOwner, opts.turn.nativeTerminal) : undefined;
+  const nativeOwner = opts.turn.bindNativeOwner && opts.turn.nativeTerminal ? trackNativeOwner(effectiveSessionKey, opts.turn.bindNativeOwner, opts.turn.nativeTerminal, Boolean(conversation)) : undefined;
   if (opts.turn.nativeSource && nativeOwner) opts.turn.nativeSource.marker = nativeOwner.marker;
   const approvalMarker = (silentSendCapture?.marker ?? `[Inkbox turn correlation: ${randomUUID()}]`) + (nativeOwner ? `\n${nativeOwner.marker}` : "");
   if (!opts.turn.deliveryFailureNotification && ["message.received", "text.received"].includes(String((opts.turn.raw as any)?.event_type)) && !opts.turn.nativeSource && !opts.turn.commandAuthorized && (opts.turn.mode === "email" && (opts.turn.storedMessageId || opts.turn.companionReply?.replyToMessageId) || opts.turn.mode === "sms" && opts.turn.conversationKind !== "group" && opts.turn.remoteAddress)) {
@@ -2949,7 +2949,7 @@ async function dispatchInboundTurn(
   } finally {
     background?.release();
     releaseReplyCapture?.();
-    nativeOwner?.close();
+    const terminal = nativeOwner?.close();
     releaseNativeSource?.();
     releaseApprovalTurn();
     if (silentSendCapture) {
@@ -2970,6 +2970,7 @@ async function dispatchInboundTurn(
     if (opts.a2aContext) {
       clearActiveA2ATurn(effectiveSessionKey, opts.a2aContext);
     }
+    await terminal;
     // A committed reset remains successful even if its acknowledgment delivery fails.
     if (opts.turn.contextResetExpected && approvalBinding.resetCommitted) await acknowledgeBackgroundContext();
   }
@@ -6399,7 +6400,7 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
         ...(input.channel === "mail" ? { emailGroup: true, replyChannel: "email" as const, replySourceId: input.reply.replyToMessageId ?? input.messageId, replyRoute: input.reply.conversationId } : {}),
         whatsapp: input.channel === "whatsapp", whatsappGroup: whatsappGroup(input.event.data?.message), sourceMessageId: input.messageId,
         identityId: input.reply.identityId!, conversationId: input.reply.conversationId, replyToMessageId: input.reply.replyToMessageId ?? undefined,
-        slackRoute: input.reply.slackRoute, author: input.author, companion: input.event.companion.phase !== "ordinary", closed: false, validate: input.validateBeforeDispatch, validateUpload: input.validateToolUpload, beforeSend: input.beforeToolSend, whatsappMediaUpload: input.whatsappMediaUpload, whatsappReplyTarget: input.whatsappReplyTarget, whatsappReplyDestination: input.whatsappReplyDestination, afterSend: input.afterToolSend, rejectSend: input.rejectToolSend, afterUpload: input.afterToolUpload, rejectUpload: input.rejectToolUpload, beforeUpload: input.beforeToolUpload, inspectUpload: input.inspectToolUpload,
+        slackRoute: input.reply.slackRoute, author: input.author, companion: input.event.companion.phase !== "ordinary", closed: false, validate: input.validateBeforeDispatch, validateUpload: input.validateToolUpload, beforeSend: input.beforeToolSend, whatsappMediaUpload: input.whatsappMediaUpload, whatsappReplyTarget: input.whatsappReplyTarget, whatsappReplyDestination: input.whatsappReplyDestination, afterSend: input.afterToolSend, rejectEmail: input.rejectEmail, rejectSend: input.rejectToolSend, afterUpload: input.afterToolUpload, rejectUpload: input.rejectToolUpload, beforeUpload: input.beforeToolUpload, inspectUpload: input.inspectToolUpload,
         progress: input.reply.slackRoute ? (update) => slackProgress.observe(input.reply.slackRoute!, update) : undefined,
         recordIMessageAccepted: input.recordIMessageAccepted,
       } : undefined,
@@ -6547,7 +6548,7 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
       let failureCode = refused;
       // A turn whose reply was already accepted was answered; an unconfirmed one stays uncertain.
       if (refused && turn.nativeSource?.replyChannel) {
-        try { if (await terminalReceipt(opts.runtime, turn.nativeSource)) return []; } catch { failureCode = undefined; }
+        try { if ((await terminalReceipt(opts.runtime, turn.nativeSource)) !== undefined) return []; } catch { failureCode = undefined; }
       }
       if (failureCode) await input.recordModelFailure?.(failureCode);
       // Older hosts can consume the final when completed blocks were emitted.

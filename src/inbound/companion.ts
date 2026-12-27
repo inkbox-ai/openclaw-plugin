@@ -43,7 +43,7 @@ const WHATSAPP_OBSERVATION_LIMIT = 1024;
 type WhatsAppObservation = { createdAt?: number; identityId: string; messageId: string; body?: string; conversationId?: string };
 type WhatsAppReactionCursor = { identityId: string; actor: string; targetMessageId: string; revision: number };
 type Journal = { whatsappObservations?: Record<string, WhatsAppObservation>; whatsappReactionOrder?: Record<string, WhatsAppReactionCursor>; jobs: Record<string, Job>; activations: Record<string, Activation>; context?: Record<string, string[]> };
-export type CompanionInput = { recordMediaReply(path: string, text: string): Promise<void>; recordModelFailure?(code: ModelFailureCode): Promise<void>; whatsappMediaUpload(fingerprint: string, prepare: () => Promise<() => Promise<string>>): Promise<string>; media?: { path: string; contentType: string }[]; key: string; messageId: string; channel: Channel; body: string; reply: CompanionReply; event: Record<string, any>; author: string; rawText: string; wasMentioned: boolean; commandAuthorized: boolean; validateBeforeDispatch(): Promise<void>; recordDelivery(messageId: string): Promise<void>; recordIMessageAccepted?(message: any): Promise<void>; bindNativeOwner(sessionKey: string, runId: string): Promise<void>; nativeTerminal(): Promise<void>; beforeApprovalSend(approvalId: string): Promise<void>; afterApprovalSend(approvalId: string, messageId: string): Promise<void>; whatsappReplyTarget?(idempotencyKey: string): Promise<string | undefined>; whatsappReplyDestination?(idempotencyKey: string): Promise<WhatsAppSendIntent["destination"]>; beforeToolSend(callId: string, intent?: WhatsAppSendIntent, automatic?: boolean): Promise<void>; validateToolUpload(automatic: boolean, ownCallId?: string): Promise<void>; beforeToolUpload(callId: string, intent: SlackUploadIntent): Promise<SlackUploadReceipt | undefined>; afterToolSend(callId: string, messageId: string, text?: string, uncertain?: boolean, conversationId?: string): Promise<void>; rejectToolSend(callId: string, idempotencyKey: string, policy: WhatsAppSendRejection): Promise<void>; rejectToolUpload(callId: string): Promise<void>; afterToolUpload(callId: string, receipt: SlackUploadReceipt): Promise<void>; inspectToolUpload(receipt: SlackUploadReceipt): Promise<void> };
+export type CompanionInput = { recordMediaReply(path: string, text: string): Promise<void>; recordModelFailure?(code: ModelFailureCode): Promise<void>; whatsappMediaUpload(fingerprint: string, prepare: () => Promise<() => Promise<string>>): Promise<string>; media?: { path: string; contentType: string }[]; key: string; messageId: string; channel: Channel; body: string; reply: CompanionReply; event: Record<string, any>; author: string; rawText: string; wasMentioned: boolean; commandAuthorized: boolean; validateBeforeDispatch(): Promise<void>; recordDelivery(messageId: string): Promise<void>; recordIMessageAccepted?(message: any): Promise<void>; bindNativeOwner(sessionKey: string, runId: string): Promise<void>; nativeTerminal(): Promise<void>; beforeApprovalSend(approvalId: string): Promise<void>; afterApprovalSend(approvalId: string, messageId: string): Promise<void>; whatsappReplyTarget?(idempotencyKey: string): Promise<string | undefined>; whatsappReplyDestination?(idempotencyKey: string): Promise<WhatsAppSendIntent["destination"]>; beforeToolSend(callId: string, intent?: WhatsAppSendIntent, automatic?: boolean, resumeEmail?: boolean): Promise<void>; validateToolUpload(automatic: boolean, ownCallId?: string): Promise<void>; beforeToolUpload(callId: string, intent: SlackUploadIntent): Promise<SlackUploadReceipt | undefined>; afterToolSend(callId: string, messageId: string, text?: string, uncertain?: boolean, conversationId?: string): Promise<void>; rejectEmail?(callId: string): Promise<void>; rejectToolSend(callId: string, idempotencyKey: string, policy: WhatsAppSendRejection): Promise<void>; rejectToolUpload(callId: string): Promise<void>; afterToolUpload(callId: string, receipt: SlackUploadReceipt): Promise<void>; inspectToolUpload(receipt: SlackUploadReceipt): Promise<void> };
 class SenderNotPermitted extends Error {}
 function retryableRead(error: unknown, depth = 0): boolean {
   if (error instanceof WhatsAppReadinessPending) return true;
@@ -484,7 +484,7 @@ export function createCompanionReceiver(opts: {
     }
   }
   function toolSendCallbacks(id: string, validate: () => Promise<void>) {
-    const beforeSend = async (callId: string, kind?: "approval" | "attachment", upload?: SlackUploadIntent, intent?: WhatsAppSendIntent, automatic = false) => {
+    const beforeSend = async (callId: string, kind?: "approval" | "attachment", upload?: SlackUploadIntent, intent?: WhatsAppSendIntent, automatic = false, resumeEmail = false) => {
       await validate();
       return mutate(async (journal) => {
         const job = journal.jobs[id]!;
@@ -512,6 +512,8 @@ export function createCompanionReceiver(opts: {
         const unresolved = Object.values(job.toolSends ?? {}).find((send) => !send.whatsappRejection && send.kind !== "approval" && !send.failed && (!send.messageId || (send.whatsappKey && send.whatsappUncertain !== false)));
         const existing = Object.entries(job.toolSends ?? {}).find(([previousCall, send]) => previousCall !== rejected?.[0] &&
           (previousCall === callId || (intent && send.whatsappKey === intent.idempotencyKey)))?.[1];
+        if (resumeEmail && metadata(job.event).channel === "mail" && existing && existing === unresolved &&
+            !existing.messageId && !existing.kind && !existing.uploadFingerprint) return;
         if ((kind !== "approval" && unresolved) || existing) {
           const error = new Error("An earlier tool send has an accepted or uncertain outcome; do not replay it.");
           const priorKey = unresolved?.whatsappKey ?? existing?.whatsappKey;
@@ -605,8 +607,14 @@ export function createCompanionReceiver(opts: {
         const job = (await read()).jobs[id];
         return Object.values(job?.toolSends ?? {}).find((send) => send.whatsappKey === idempotencyKey)?.whatsappReplyToMessageId;
       },
-      beforeToolSend: async (callId: string, intent?: WhatsAppSendIntent, automatic = false) => { await beforeSend(callId, undefined, undefined, intent, automatic); },
+      beforeToolSend: async (callId: string, intent?: WhatsAppSendIntent, automatic = false, resumeEmail = false) => { await beforeSend(callId, undefined, undefined, intent, automatic, resumeEmail); },
       afterToolSend: afterSend,
+      rejectEmail: async (callId: string) => { await mutate((j) => {
+        const job = j.jobs[id], send = job?.toolSends?.[callId];
+        if (!job || metadata(job.event).channel !== "mail" || !send || send.messageId)
+          throw new Error("No pending email matches the rejection.");
+        delete job.toolSends![callId];
+      }, [id]); },
       rejectToolSend: async (callId: string, idempotencyKey: string, policy: WhatsAppSendRejection) => { await mutate((j) => {
         const send = j.jobs[id]?.toolSends?.[callId];
         if (!send || send.whatsappKey !== idempotencyKey || send.messageId) throw new Error("The rejected WhatsApp request has no matching intent.");
