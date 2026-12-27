@@ -1706,7 +1706,7 @@ async function deliverReply(
   }
   if (params.automaticFinal && params.turn.nativeSource?.replyChannel) {
     const receipt = await terminalReceipt(params.runtime, params.turn.nativeSource);
-    if (receipt) return receipt;
+    if (receipt !== undefined) return receipt ?? undefined;
   }
   if (params.turn.mode === "warmup" || params.turn.mode === "external") {
     // No delivery channel: warmup turns are hidden, and external events have
@@ -6547,7 +6547,7 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
       let failureCode = refused;
       // A turn whose reply was already accepted was answered; an unconfirmed one stays uncertain.
       if (refused && turn.nativeSource?.replyChannel) {
-        try { if (await terminalReceipt(opts.runtime, turn.nativeSource)) return []; } catch { failureCode = undefined; }
+        try { if ((await terminalReceipt(opts.runtime, turn.nativeSource)) !== undefined) return []; } catch { failureCode = undefined; }
       }
       if (failureCode) await input.recordModelFailure?.(failureCode);
       // Older hosts can consume the final when completed blocks were emitted.

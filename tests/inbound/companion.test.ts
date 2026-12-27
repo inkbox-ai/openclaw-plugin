@@ -571,7 +571,11 @@ describe("Companion host boundary", () => {
       await owner.beforeSend("rejected");
       await owner.rejectEmail!("rejected");
       await owner.beforeSend("corrected");
+      await expect(owner.beforeSend("another", undefined, false, true)).rejects.toThrow("uncertain");
+      await expect(owner.beforeSend("corrected")).rejects.toThrow("uncertain");
+      await owner.beforeSend("corrected", undefined, false, true);
       await owner.afterSend("corrected", "sent", "Corrected reply");
+      await expect(owner.beforeSend("corrected", undefined, false, true)).rejects.toThrow("accepted");
       await expect(owner.rejectEmail!("corrected")).rejects.toThrow("No pending email");
       completed();
       return { dispatched: true, admission: { kind: "dispatch" }, dispatchResult: { queuedFinal: false, counts: { tool: 1, block: 0, final: 0 }, beforeAgentRunBlocked: false } };

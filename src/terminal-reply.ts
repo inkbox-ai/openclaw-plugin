@@ -6,13 +6,20 @@ import type { InkboxRuntime } from "./client.js";
 import type { NativeSource } from "./native-source.js";
 import { statePaths } from "./state.js";
 
+export function messageKey(id: string) {
+  const value = id.toLowerCase();
+  const compact = value.replace(/^urn:uuid:/, "").replace(/^\{(.+)\}$/, "$1");
+  return /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(compact)
+    ? compact.replaceAll("-", "") : value;
+}
+
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 export const sourceKey = (source: NativeSource) => hash([source.replyChannel, source.replySourceId]);
 export const journalPath = (source: NativeSource, home: string) => join(home, "remote-replies", hash([source.identityId, source.replyRoute]));
 const equal = (actual: unknown, expected: string[], email = false) => Array.isArray(actual) && actual.every(value => typeof value === "string") &&
   JSON.stringify([...new Set(actual.map(value => email ? value.toLowerCase() : value))].sort()) === JSON.stringify([...new Set(expected.map(value => email ? value.toLowerCase() : value))].sort());
 
-export async function terminalReceipt(runtime: InkboxRuntime, source: NativeSource, home = statePaths().dir): Promise<string | undefined> {
+export async function terminalReceipt(runtime: InkboxRuntime, source: NativeSource, home = statePaths().dir): Promise<string | undefined | null> {
   if (!source.replyChannel || !source.replySourceId) return;
   try { await lstat(journalPath(source, home)); } catch (error: any) { if (error.code === "ENOENT") return; throw error; }
   const client = await runtime.getClient();
@@ -21,6 +28,7 @@ export async function terminalReceipt(runtime: InkboxRuntime, source: NativeSour
   const remote = new RemoteMcp({ apiKey: client._apiKey, baseUrl: client._baseUrl, identity: identity.id, journalPath: journalPath(source, home) });
   const record = remote.terminalReplies().lookup(sourceKey(source));
   if (record?.state === "accepted") return record.acceptedId ?? undefined;
+  if (record?.state === "rejected" && record.operationId.startsWith("sender:")) return null;
   if (record?.state === "pending") throw new Error("The terminal reply is unconfirmed; automatic reply withheld.");
 }
 
@@ -33,8 +41,12 @@ export async function terminalReply(remote: RemoteMcp, runtime: InkboxRuntime, s
     throw new Error("Choose all or sender for email replies only");
   if (!source.replyChannel || !source.replySourceId || !source.replyRoute || !text.trim() || text.length > 12000) throw new Error("A final reply requires an admitted email or direct SMS source and bounded text.");
   await validate();
-  const key = sourceKey(source), operation = `terminal:${key}:${hash(senderOnly ? ["sender", text] : text).slice(0, 32)}`, path = journalPath(source, home);
+  const key = sourceKey(source), base = `terminal:${key}:${hash(senderOnly ? ["sender", text] : text).slice(0, 32)}`, path = journalPath(source, home);
   const journal = remote.terminalReplies({ journalPath: path }), prior = journal.lookup(key);
+  const intent = senderOnly ? `sender:${base}` : base;
+  // Renew an expired continuation only after a definite rejection.
+  const operation = prior?.state === "rejected" ? `${intent}:retry:${hash(prior.operationId).slice(0,32)}`
+    : prior?.state === "pending" && prior.operationId.startsWith(intent + ":retry:") ? prior.operationId : intent;
   if (prior?.state === "accepted") return { content: [{ type: "text", text: "An earlier reply was accepted. No new message was sent." }], structuredContent: { accepted_id: prior.acceptedId } };
   let name: string, args: Record<string, unknown>, to: string[], cc: string[] = [];
   if (source.replyChannel === "email") {
@@ -76,14 +88,14 @@ function emailRejected(result: RemoteToolResult): boolean {
       "Forwarded API request conflicted with current state (upstream_status=409): Reply recipients do not match the selected message."
     );
   }
-  return !!code && ["invalid_arguments", "mailbox_not_assigned", "mailbox_inactive",
+  return !!code && ["invalid_arguments", "temporarily_unavailable", "mailbox_not_assigned", "mailbox_inactive",
     "forwarded_api_400", "forwarded_api_401", "forwarded_api_403", "forwarded_api_404",
     "forwarded_api_422", "forwarded_api_429"].includes(code);
 }
 
 async function attempt(
   journal: ReturnType<RemoteMcp["terminalReplies"]>, source: string, operation: string,
-  digest: string, name: string, call: (reserve: () => Promise<void>) => Promise<RemoteToolResult>, owner?: NativeSource,
+  digest: string, name: string, call: (reserve: () => Promise<void>) => Promise<RemoteToolResult>, owner?: NativeSource, ownerId = operation,
 ): Promise<RemoteToolResult> {
   let reserved = false;
   let previous = false;
@@ -94,7 +106,7 @@ async function attempt(
       if (journal.reserve(source, operation, digest).state === "accepted")
         throw new Error("An earlier reply was accepted. No new message was sent.");
       try {
-        await owner?.beforeSend(operation);
+        await owner?.beforeSend(ownerId, undefined, false, previous && name === "inkbox_email_reply");
       } catch (error) {
         if (!previous) journal.reject(source, operation);
         throw error;
@@ -108,7 +120,7 @@ async function attempt(
   // Pending reservations already prevent automatic delivery across a crash.
   if (reserved) {
     if (!previous && name === "inkbox_email_reply" && result.isError && emailRejected(result)) {
-      await owner?.rejectEmail?.(operation);
+      await owner?.rejectEmail?.(ownerId);
       journal.reject(source, operation);
     } else {
       journal.markSubmitted(source, operation);
@@ -122,18 +134,19 @@ export async function directReply(
   operation: string, validate: () => Promise<void>, signal?: AbortSignal, owner?: NativeSource,
 ): Promise<RemoteToolResult> {
   const journal = remote.terminalReplies({ journalPath: path });
-  const result = await attempt(journal, source, operation, hash(args), "inkbox_email_reply", (reserve) =>
+  const intent = args.reply_all === true ? operation : `sender:${hash(operation)}`;
+  const result = await attempt(journal, source, intent, hash(args), "inkbox_email_reply", (reserve) =>
     remote.call("inkbox_email_reply", args, {
       callIdentity: operation, ...(signal ? { signal } : {}), beforeExecute: validate,
       beforeSubmit: async () => {
         await validate();
         await reserve();
       },
-    }), owner);
+    }), owner, operation);
   const receipt = result.structuredContent;
   if (!result.isError && receipt?.direction === "outbound" && !receipt.is_blocked &&
       typeof receipt.id === "string" && receipt.id) {
-    journal.accept(source, operation, receipt.id);
+    journal.accept(source, intent, receipt.id);
     await owner?.afterSend(operation, receipt.id, typeof args.body_text === "string" ? args.body_text : undefined);
   }
   return result;
