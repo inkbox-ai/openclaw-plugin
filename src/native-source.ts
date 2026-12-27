@@ -17,6 +17,7 @@ export type NativeSource = {
   whatsappReplyDestination?(idempotencyKey: string): Promise<WhatsAppSendIntent["destination"]>;
   beforeSend(callId: string, intent?: WhatsAppSendIntent, automatic?: boolean): Promise<void>;
   afterSend(callId: string, messageId: string, text?: string, uncertain?: boolean, conversationId?: string): Promise<void>;
+  rejectEmail?(callId: string): Promise<void>;
   rejectSend?(callId: string, idempotencyKey: string, policy: WhatsAppSendRejection): Promise<void>;
   progress?(update: { tool: string; id: string; status: "running" | "completed" | "error" }): void;
   afterUpload?(callId: string, receipt: SlackUploadReceipt): Promise<void>;

@@ -562,6 +562,26 @@ describe("Companion host boundary", () => {
     expect(new Set(s.dispatchReply.mock.calls.map(([v]) => v.routeSessionKey)).size).toBe(3);
   });
 
+  it("clears only the rejected email intent before a corrected send", async () => {
+    const s = setup();
+    const { activeNativeSource } = await import("../../src/native-source.js");
+    const completed = vi.fn();
+    s.dispatchReply.mockImplementationOnce(async (input) => {
+      const owner = activeNativeSource(input.routeSessionKey)!;
+      await owner.beforeSend("rejected");
+      await owner.rejectEmail!("rejected");
+      await owner.beforeSend("corrected");
+      await owner.afterSend("corrected", "sent", "Corrected reply");
+      await expect(owner.rejectEmail!("corrected")).rejects.toThrow("No pending email");
+      completed();
+      return { dispatched: true, admission: { kind: "dispatch" }, dispatchResult: { queuedFinal: false, counts: { tool: 1, block: 0, final: 0 }, beforeAgentRunBlocked: false } };
+    });
+    await dispatchInbound(event("ordinary"), s.bridge.handlers);
+    await settle(s.bridge);
+    expect(completed).toHaveBeenCalledOnce();
+    expect(s.identity.replyAllEmail).not.toHaveBeenCalled();
+  });
+
   it("preserves the complete ordinary mail group and stored parent", async () => {
     const s = setup();
     await dispatchInbound(event("ordinary"), s.bridge.handlers);

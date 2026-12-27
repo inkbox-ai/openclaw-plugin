@@ -21,7 +21,7 @@ export async function terminalReceipt(runtime: InkboxRuntime, source: NativeSour
   const remote = new RemoteMcp({ apiKey: client._apiKey, baseUrl: client._baseUrl, identity: identity.id, journalPath: journalPath(source, home) });
   const record = remote.terminalReplies().lookup(sourceKey(source));
   if (record?.state === "accepted") return record.acceptedId ?? undefined;
-  if (record?.state === "pending" && record.submitted) throw new Error("The terminal reply is unconfirmed; automatic reply withheld.");
+  if (record?.state === "pending") throw new Error("The terminal reply is unconfirmed; automatic reply withheld.");
 }
 
 export async function terminalReply(remote: RemoteMcp, runtime: InkboxRuntime, source: NativeSource, text: string,
@@ -35,7 +35,7 @@ export async function terminalReply(remote: RemoteMcp, runtime: InkboxRuntime, s
   await validate();
   const key = sourceKey(source), operation = `terminal:${key}:${hash(senderOnly ? ["sender", text] : text).slice(0, 32)}`, path = journalPath(source, home);
   const journal = remote.terminalReplies({ journalPath: path }), prior = journal.lookup(key);
-  if (prior?.state === "accepted") return { content: [{ type: "text", text: "The final reply was already accepted." }], structuredContent: { accepted_id: prior.acceptedId } };
+  if (prior?.state === "accepted") return { content: [{ type: "text", text: "An earlier reply was accepted. No new message was sent." }], structuredContent: { accepted_id: prior.acceptedId } };
   let name: string, args: Record<string, unknown>, to: string[], cc: string[] = [];
   if (source.replyChannel === "email") {
     const identity = await runtime.getIdentity(), original = await identity.getMessage(source.replySourceId);
@@ -47,32 +47,74 @@ export async function terminalReply(remote: RemoteMcp, runtime: InkboxRuntime, s
     to = [source.author]; name = "inkbox_text_send"; args = { to, text, idempotency_key: operation };
   }
   await validate();
-  journal.reserve(key, operation, hash([name, args]));
-  // Preserve existing receipt fingerprints; execution identity travels separately.
+  const digest = hash([name, args]);
   delete args.idempotency_key;
+  const result = await attempt(journal, key, operation, digest, name, (reserve) =>
+    call(name, args, operation, path, async () => {
+      await validate();
+      await reserve();
+    }), source);
+  if (result.isError) return result;
+  const receipt = result.structuredContent;
+  const accepted = source.replyChannel === "email"
+    ? receipt && typeof receipt.id === "string" && receipt.direction === "outbound" && receipt.is_blocked !== true && equal(receipt.to_addresses, to, true) && equal(receipt.cc_addresses ?? [], cc, true) && equal(receipt.bcc_addresses ?? [], [], true)
+    : receipt && typeof receipt.message_id === "string" && receipt.message_id.length > 0 && ["queued", "sent", "delivered"].includes(String(receipt.delivery_status)) && !receipt.error && equal(receipt.recipients, to);
+  if (!accepted) throw new Error("The final reply outcome or destination is unconfirmed.");
+  const id = String(source.replyChannel === "email" ? receipt!.id : receipt!.message_id);
+  journal.accept(key, operation, id);
+  await source.afterSend(operation, id, text);
+  return result;
+}
+
+function emailRejected(result: RemoteToolResult): boolean {
+  const meta = result._meta as { "inkbox/error"?: { code?: string } } | undefined;
+  const code = meta?.["inkbox/error"]?.code;
+  if (code === "forwarded_api_409") {
+    // Other conflicts can mean a send is still in progress.
+    const first = result.content[0] as { text?: string } | undefined;
+    return typeof first?.text === "string" && first.text.startsWith(
+      "Forwarded API request conflicted with current state (upstream_status=409): Reply recipients do not match the selected message."
+    );
+  }
+  return !!code && ["invalid_arguments", "mailbox_not_assigned", "mailbox_inactive",
+    "forwarded_api_400", "forwarded_api_401", "forwarded_api_403", "forwarded_api_404",
+    "forwarded_api_422", "forwarded_api_429"].includes(code);
+}
+
+async function attempt(
+  journal: ReturnType<RemoteMcp["terminalReplies"]>, source: string, operation: string,
+  digest: string, name: string, call: (reserve: () => Promise<void>) => Promise<RemoteToolResult>, owner?: NativeSource,
+): Promise<RemoteToolResult> {
+  let reserved = false;
+  let previous = false;
+  let result: RemoteToolResult;
   try {
-    const result = await call(name, args, operation, path, async () => {
-      await validate(); await source.beforeSend(operation);
-      journal.markSubmitted(key, operation);
+    result = await call(async () => {
+      previous = journal.lookup(source)?.state === "pending";
+      if (journal.reserve(source, operation, digest).state === "accepted")
+        throw new Error("An earlier reply was accepted. No new message was sent.");
+      try {
+        await owner?.beforeSend(operation);
+      } catch (error) {
+        if (!previous) journal.reject(source, operation);
+        throw error;
+      }
+      reserved = true;
     });
-    if (result.isError) {
-      if (!journal.lookup(key)?.submitted) journal.reject(key, operation);
-      return result;
-    }
-    const receipt = result.structuredContent;
-    const accepted = source.replyChannel === "email"
-      ? receipt && typeof receipt.id === "string" && receipt.direction === "outbound" && receipt.is_blocked !== true && equal(receipt.to_addresses, to, true) && equal(receipt.cc_addresses ?? [], cc, true) && equal(receipt.bcc_addresses ?? [], [], true)
-      : receipt && typeof receipt.message_id === "string" && receipt.message_id.length > 0 && ["queued", "sent", "delivered"].includes(String(receipt.delivery_status)) && !receipt.error && equal(receipt.recipients, to);
-    if (!accepted) throw new Error("The final reply outcome or destination is unconfirmed.");
-    const id = String(source.replyChannel === "email" ? receipt!.id : receipt!.message_id);
-    journal.accept(key, operation, id);
-    await source.afterSend(operation, id, text);
-    return result;
   } catch (error) {
-    const current = journal.lookup(key);
-    if (current?.state === "pending" && !current.submitted) journal.reject(key, operation);
+    if (reserved) journal.markSubmitted(source, operation);
     throw error;
   }
+  // Pending reservations already prevent automatic delivery across a crash.
+  if (reserved) {
+    if (!previous && name === "inkbox_email_reply" && result.isError && emailRejected(result)) {
+      await owner?.rejectEmail?.(operation);
+      journal.reject(source, operation);
+    } else {
+      journal.markSubmitted(source, operation);
+    }
+  }
+  return result;
 }
 
 export async function directReply(
@@ -80,15 +122,14 @@ export async function directReply(
   operation: string, validate: () => Promise<void>, signal?: AbortSignal, owner?: NativeSource,
 ): Promise<RemoteToolResult> {
   const journal = remote.terminalReplies({ journalPath: path });
-  const result = await remote.call("inkbox_email_reply", args, {
-    callIdentity: operation, signal, beforeExecute: validate,
-    beforeSubmit: async () => {
-      await validate();
-      await owner?.beforeSend(operation);
-      journal.reserve(source, operation, hash(args));
-      journal.markSubmitted(source, operation);
-    },
-  });
+  const result = await attempt(journal, source, operation, hash(args), "inkbox_email_reply", (reserve) =>
+    remote.call("inkbox_email_reply", args, {
+      callIdentity: operation, ...(signal ? { signal } : {}), beforeExecute: validate,
+      beforeSubmit: async () => {
+        await validate();
+        await reserve();
+      },
+    }), owner);
   const receipt = result.structuredContent;
   if (!result.isError && receipt?.direction === "outbound" && !receipt.is_blocked &&
       typeof receipt.id === "string" && receipt.id) {
