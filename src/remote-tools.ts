@@ -6,7 +6,7 @@ import type { InkboxRuntime, InkboxPluginConfig } from "./client.js";
 import { activeNativeSource, assertNativeSource, type NativeSource } from "./native-source.js";
 import { guardRetiredNativeRun } from "./native-owner.js";
 import { checkOutboundRecipients } from "./allowlist.js";
-import { terminalReply } from "./terminal-reply.js";
+import { directReply, messageKey, sourceKey, journalPath, terminalReply } from "./terminal-reply.js";
 import { routedToolExecutionContext } from "./tool-run-session.js";
 import { statePaths } from "./state.js";
 
@@ -175,6 +175,12 @@ export class RemoteTools {
         } else if (!Object.values(aliases).includes(name)) throw new Error("This remote tool cannot enforce the configured recipient allowlist.");
       }
     };
+    const event = turn.source;
+    if (!options && name === "inkbox_email_reply" && event?.replyChannel === "email" &&
+        event.replySourceId && event.replyRoute && typeof args.message_id === "string" &&
+        messageKey(args.message_id) === messageKey(event.replySourceId)) {
+      return directReply(catalog.remote, sourceKey(event), journalPath(event, this.home), args, `${context.sessionId}:${id}`, check, signal, event);
+    }
     return catalog.remote.call(name, args, { callIdentity: options?.operation ?? `${context.sessionId}:${id}`, ...(options ? { journalPath: options.journal, beforeSubmit: async () => { await check(); await options.submit(); } } : {}), signal, beforeExecute: check });
   }
   wrap(api: any): any {
@@ -199,11 +205,11 @@ export class RemoteTools {
         return { content: [{ type: "text", text: JSON.stringify({ digest: catalog.remote.catalogDigest, tools, next_offset: !args.name && (args.offset ?? 0) + 20 < catalog.tools.length ? (args.offset ?? 0) + 20 : null }) }] };
       } },
       { name: "inkbox_remote_call", label: "Call Inkbox tool", description: "Execute a tool from inkbox_remote_tools with its exact JSON arguments. General sends are progress, not the automatic final reply. Native approvals and current identity permissions still apply.", parameters: Type.Object({ name: Type.String(), arguments: Type.Record(Type.String(), Type.Unknown()) }), execute: (id: string, args: { name: string; arguments: Record<string, unknown> }, signal?: AbortSignal) => this.call("inkbox_remote_call", args.name, args.arguments, args, id, routedToolExecutionContext(factoryContext, id), signal) },
-      { name: "inkbox_reply_current", label: "Reply to current message", description: "Send the final reply to the admitted incoming email or direct SMS. Destination is fixed by the source. A confirmed receipt suppresses the automatic final reply; general sends do not.", parameters: Type.Object({ text: Type.String({ minLength: 1, maxLength: 12000 }) }), execute: async (id: string, args: { text: string }, signal?: AbortSignal) => {
+      { name: "inkbox_reply_current", label: "Reply to current message", description: "Send the final reply to the admitted incoming email or direct SMS. Email defaults to reply-all including CC. For a sender-only answer use audience=sender. Do not send a separate confirmation. A confirmed receipt suppresses the automatic final reply; general sends do not.", parameters: Type.Object({ text: Type.String({ minLength: 1, maxLength: 12000 }), audience: Type.Optional(Type.Union([Type.Literal("all"), Type.Literal("sender")])) }), execute: async (id: string, args: { text: string; audience?: string }, signal?: AbortSignal) => {
         const context = routedToolExecutionContext(factoryContext, id);
         const turn = this.turn(context); const catalog = await this.catalog(turn, context, signal);
         if (!catalog.remote || !turn.source) throw new Error("No admitted reply source is active.");
-        return terminalReply(catalog.remote, this.runtime, turn.source, args.text, () => this.validate(turn, context), (name, values, operation, journal, submit) => this.call("inkbox_reply_current", name, values, args, id, context, signal, { operation, journal, submit }), this.home);
+        return terminalReply(catalog.remote, this.runtime, turn.source, args.text, () => this.validate(turn, context), (name, values, operation, journal, submit) => this.call("inkbox_reply_current", name, values, args, id, context, signal, { operation, journal, submit }), this.home, args.audience);
       } },
       ...(process.env.INKBOX_HOSTED_MODE !== "1" ? [] : Object.entries(scheduleTools).map(([name, definition]) => ({ name, ...definition,
         execute: (id: string, args: Record<string, unknown>, signal?: AbortSignal) => {

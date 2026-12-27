@@ -1706,7 +1706,7 @@ async function deliverReply(
   }
   if (params.automaticFinal && params.turn.nativeSource?.replyChannel) {
     const receipt = await terminalReceipt(params.runtime, params.turn.nativeSource);
-    if (receipt) return receipt;
+    if (receipt !== undefined) return receipt ?? undefined;
   }
   if (params.turn.mode === "warmup" || params.turn.mode === "external") {
     // No delivery channel: warmup turns are hidden, and external events have
@@ -6399,7 +6399,7 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
         ...(input.channel === "mail" ? { replyChannel: "email" as const, replySourceId: input.reply.replyToMessageId ?? input.messageId, replyRoute: input.reply.conversationId } : {}),
         whatsapp: input.channel === "whatsapp", whatsappGroup: whatsappGroup(input.event.data?.message), sourceMessageId: input.messageId,
         identityId: input.reply.identityId!, conversationId: input.reply.conversationId, replyToMessageId: input.reply.replyToMessageId ?? undefined,
-        slackRoute: input.reply.slackRoute, author: input.author, companion: input.event.companion.phase !== "ordinary", closed: false, validate: input.validateBeforeDispatch, validateUpload: input.validateToolUpload, beforeSend: input.beforeToolSend, whatsappMediaUpload: input.whatsappMediaUpload, whatsappReplyTarget: input.whatsappReplyTarget, whatsappReplyDestination: input.whatsappReplyDestination, afterSend: input.afterToolSend, rejectSend: input.rejectToolSend, afterUpload: input.afterToolUpload, rejectUpload: input.rejectToolUpload, beforeUpload: input.beforeToolUpload, inspectUpload: input.inspectToolUpload,
+        slackRoute: input.reply.slackRoute, author: input.author, companion: input.event.companion.phase !== "ordinary", closed: false, validate: input.validateBeforeDispatch, validateUpload: input.validateToolUpload, beforeSend: input.beforeToolSend, whatsappMediaUpload: input.whatsappMediaUpload, whatsappReplyTarget: input.whatsappReplyTarget, whatsappReplyDestination: input.whatsappReplyDestination, afterSend: input.afterToolSend, rejectEmail: input.rejectEmail, rejectSend: input.rejectToolSend, afterUpload: input.afterToolUpload, rejectUpload: input.rejectToolUpload, beforeUpload: input.beforeToolUpload, inspectUpload: input.inspectToolUpload,
         progress: input.reply.slackRoute ? (update) => slackProgress.observe(input.reply.slackRoute!, update) : undefined,
         recordIMessageAccepted: input.recordIMessageAccepted,
       } : undefined,
@@ -6547,7 +6547,7 @@ export function createInkboxSessionBridge(opts: InkboxSessionBridgeOptions): Ink
       let failureCode = refused;
       // A turn whose reply was already accepted was answered; an unconfirmed one stays uncertain.
       if (refused && turn.nativeSource?.replyChannel) {
-        try { if (await terminalReceipt(opts.runtime, turn.nativeSource)) return []; } catch { failureCode = undefined; }
+        try { if ((await terminalReceipt(opts.runtime, turn.nativeSource)) !== undefined) return []; } catch { failureCode = undefined; }
       }
       if (failureCode) await input.recordModelFailure?.(failureCode);
       // Older hosts can consume the final when completed blocks were emitted.
