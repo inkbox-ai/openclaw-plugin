@@ -250,3 +250,21 @@ it('routes sender-only final email through the bound message', async () => {
    expect(source.afterSend).toHaveBeenCalledOnce();
  } finally { release(); }
 });
+
+it('a direct reply to the source prevents an automatic follow-up even on an uncertain result', async () => {
+ const source = {replyChannel:'email' as const,replySourceId:'parent',replyRoute:'thread',identityId:'identity-test',conversationId:'thread',author:'author@example.test',closed:false,runId:context.runId,nativeSessionId:context.sessionId,validate:async()=>{},beforeSend:vi.fn(async()=>{}),afterSend:vi.fn(async()=>{})};
+ const release = bindNativeSource(context.sessionKey, source);
+ remote.end(context);
+ remote.begin(context);
+ descriptors = [{name:'inkbox_email_reply',inputSchema:{type:'object',additionalProperties:true}}];
+ response = params => params.requestState ? {content:[],isError:true} : {resultType:'input_required',requestState:'prepared'};
+ try {
+   const args = {name:'inkbox_email_reply', arguments:{message_id:'parent',reply_all:false}};
+   await remote.before({toolName:'inkbox_remote_call',toolCallId:'direct',params:args},context);
+   await call().execute('direct',args);
+   expect(source.beforeSend).toHaveBeenCalledOnce();
+   const { terminalReceipt } = await import('../src/terminal-reply.js');
+   const runtime = {getClient:async()=>({_apiKey:'synthetic',_baseUrl:'https://example.test'}),getIdentity:async()=>({id:'identity-test'})};
+   await expect(terminalReceipt(runtime as any, source, home)).rejects.toThrow(/unconfirmed/i);
+ } finally { release(); }
+});

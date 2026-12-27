@@ -6,7 +6,7 @@ import type { InkboxRuntime, InkboxPluginConfig } from "./client.js";
 import { activeNativeSource, assertNativeSource, type NativeSource } from "./native-source.js";
 import { guardRetiredNativeRun } from "./native-owner.js";
 import { checkOutboundRecipients } from "./allowlist.js";
-import { terminalReply } from "./terminal-reply.js";
+import { directReply, sourceKey, journalPath, terminalReply } from "./terminal-reply.js";
 import { routedToolExecutionContext } from "./tool-run-session.js";
 import { statePaths } from "./state.js";
 
@@ -175,6 +175,12 @@ export class RemoteTools {
         } else if (!Object.values(aliases).includes(name)) throw new Error("This remote tool cannot enforce the configured recipient allowlist.");
       }
     };
+    const event = turn.source;
+    if (!options && name === "inkbox_email_reply" && event?.replyChannel === "email" &&
+        event.replySourceId && event.replyRoute && typeof args.message_id === "string" &&
+        args.message_id.toLowerCase() === event.replySourceId.toLowerCase()) {
+      return directReply(catalog.remote, sourceKey(event), journalPath(event, this.home), args, `${context.sessionId}:${id}`, check, signal, event);
+    }
     return catalog.remote.call(name, args, { callIdentity: options?.operation ?? `${context.sessionId}:${id}`, ...(options ? { journalPath: options.journal, beforeSubmit: async () => { await check(); await options.submit(); } } : {}), signal, beforeExecute: check });
   }
   wrap(api: any): any {

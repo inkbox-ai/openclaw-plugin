@@ -7,8 +7,8 @@ import type { NativeSource } from "./native-source.js";
 import { statePaths } from "./state.js";
 
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
-const sourceKey = (source: NativeSource) => hash([source.replyChannel, source.replySourceId]);
-const journalPath = (source: NativeSource, home: string) => join(home, "remote-replies", hash([source.identityId, source.replyRoute]));
+export const sourceKey = (source: NativeSource) => hash([source.replyChannel, source.replySourceId]);
+export const journalPath = (source: NativeSource, home: string) => join(home, "remote-replies", hash([source.identityId, source.replyRoute]));
 const equal = (actual: unknown, expected: string[], email = false) => Array.isArray(actual) && actual.every(value => typeof value === "string") &&
   JSON.stringify([...new Set(actual.map(value => email ? value.toLowerCase() : value))].sort()) === JSON.stringify([...new Set(expected.map(value => email ? value.toLowerCase() : value))].sort());
 
@@ -73,4 +73,27 @@ export async function terminalReply(remote: RemoteMcp, runtime: InkboxRuntime, s
     if (current?.state === "pending" && !current.submitted) journal.reject(key, operation);
     throw error;
   }
+}
+
+export async function directReply(
+  remote: RemoteMcp, source: string, path: string, args: Record<string, unknown>,
+  operation: string, validate: () => Promise<void>, signal?: AbortSignal, owner?: NativeSource,
+): Promise<RemoteToolResult> {
+  const journal = remote.terminalReplies({ journalPath: path });
+  const result = await remote.call("inkbox_email_reply", args, {
+    callIdentity: operation, signal, beforeExecute: validate,
+    beforeSubmit: async () => {
+      await validate();
+      await owner?.beforeSend(operation);
+      journal.reserve(source, operation, hash(args));
+      journal.markSubmitted(source, operation);
+    },
+  });
+  const receipt = result.structuredContent;
+  if (!result.isError && receipt?.direction === "outbound" && !receipt.is_blocked &&
+      typeof receipt.id === "string" && receipt.id) {
+    journal.accept(source, operation, receipt.id);
+    await owner?.afterSend(operation, receipt.id, typeof args.body_text === "string" ? args.body_text : undefined);
+  }
+  return result;
 }
