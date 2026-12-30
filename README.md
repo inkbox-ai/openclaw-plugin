@@ -46,7 +46,7 @@ npm install -g openclaw@latest
 
 ## Quick Start
 
-This plugin requires `@inkbox/sdk` 0.7.63 or later for guarded A2A replies. Older SDKs cannot safely acknowledge or reply to incoming tasks.
+This plugin requires `@inkbox/sdk` 0.7.67 or later for guarded A2A replies. Older SDKs cannot safely acknowledge or reply to incoming tasks.
 
 Run these from the plugin checkout after the OpenClaw prerequisite above is installed:
 
