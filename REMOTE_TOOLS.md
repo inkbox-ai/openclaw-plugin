@@ -59,3 +59,17 @@ If a reply is explicitly rejected for a recipient mismatch, correct the recipien
 and retry. A rejected sender-only reply never becomes an automatic group reply.
 If delivery is uncertain, check the sent messages before taking further action.
 Retry state can expire. Never start a new send to resolve an unknown outcome. An earlier accepted reply never sends a second body.
+
+## Schedules from direct email
+
+When a hosted Persistent agent creates a schedule from direct email, the plugin
+adds the original Inkbox message ID and resolved reply address to the saved
+prompt. Anyone with permission to view the schedule can read those values.
+For “email me”, describe the target as “the original requester”. Keep explicit
+third-party recipients unchanged. A task without delivery instructions stays silent.
+
+The address is a hint. A scheduled reply still requires current access to the
+original message and a matching destination. If the source is ambiguous,
+unavailable or too large to fit, the plugin preserves the task and warns the
+agent to clarify the recipient. Replacing a schedule's prompt replaces its
+context too.

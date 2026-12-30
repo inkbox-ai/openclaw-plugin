@@ -103,6 +103,7 @@ describe("openclaw.plugin.json manifest parity", () => {
       "after_tool_call",
       "agent_end", "agent_end",
       "before_agent_run",
+      "before_model_resolve",
       "before_prompt_build",
       "before_tool_call",
       "message_sending",

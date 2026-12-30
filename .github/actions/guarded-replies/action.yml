@@ -13,7 +13,7 @@ runs:
       if: inputs.test-source == 'true'
       with:
         repository: inkbox-ai/inkbox
-        ref: d12ab833f0cf8862fa4a150e511618073ae701da
+        ref: 46bd14fa6cfce30936068155d9374709b941d713
         path: sdk-candidate
         sparse-checkout: sdk/typescript
         persist-credentials: false
