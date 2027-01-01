@@ -14,8 +14,10 @@ export function slackMrkdwn(text: string): string {
               (_match, label, url) =>
                 `<${url.replaceAll("&", "&amp;")}|${label.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")}>`,
             )
-            .replace(/\*\*([^*\n]+)\*\*/g, "*$1*")
-            .replace(/^#{1,6} (.+)$/gm, "*$1*"),
+            .replace(/^#{1,6} (.+)$/gm, (_match, title: string) =>
+              `*${title.replace(/\*\*([^*\n]+)\*\*/g, "$1")}*`,
+            )
+            .replace(/\*\*([^*\n]+)\*\*/g, "*$1*"),
     )
     .join("");
 }
